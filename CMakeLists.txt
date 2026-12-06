@@ -152,7 +152,7 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 # disagree: bumping one without the other is a release-process bug, not
 # something we want to silently build. This check runs on every configure,
 # including when NavHAL is consumed as a submodule.
-set(NAVHAL_VERSION 0.4.2) # keep in sync with VERSION_MAJOR/MINOR/PATCH in include/navhal.h
+set(NAVHAL_VERSION 0.4.3) # keep in sync with VERSION_MAJOR/MINOR/PATCH in include/navhal.h
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/navhal.h" _navhal_h)
 string(REGEX MATCH "#define[ \t]+VERSION_MAJOR[ \t]+([0-9]+)" _ "${_navhal_h}")
 set(_navhal_h_major "${CMAKE_MATCH_1}")
@@ -232,7 +232,9 @@ include("${_NAVHAL_ARCH_FILE}")
 # (Linux `-include autoconf.h` style). This makes NAVHAL_CONFIG_* (and the
 # deprecated NAVHAL_HAS_* aliases) ambient, so drivers gate on them without any
 # #include and without the old navhal_port_config.h -> _*_ENABLED bridge.
-set(NAVHAL_FORCE_INCLUDE "-include ${GENERATED_NAVHAL_TARGET}")
+# Quoted: the build directory can contain a space, and CMAKE_C_FLAGS is split on
+# whitespace, so an unquoted path became two arguments (and a second input file).
+set(NAVHAL_FORCE_INCLUDE "-include \"${GENERATED_NAVHAL_TARGET}\"")
 
 # ---- Build profiles -------------------------------------------------------
 # Three, selected with -DCMAKE_BUILD_TYPE=<name>:
@@ -381,6 +383,28 @@ elseif(BOOT_IMAGE)
   string(REPLACE "-T ${NAVHAL_LINKER_SCRIPT}" "-T ${_boot_ld}"
          CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
   message(STATUS "Boot image linker script: ${_boot_ld}")
+  # All three loader images share one flash layout (include/common/hal_bootmap.h):
+  # stage-1 in sectors 0-1, the KV store in 2-3, stage-2 in 4, the
+  # app 5-7. The store's default sectors, 6 and 7, are inside the app partition,
+  # and an image that keeps them links without complaint if it is small -- the
+  # linker only refuses an image that actually reaches the store -- and then every
+  # update fails at the erase, because the flash API will not erase the app's own
+  # sectors. boot/common/updater.h asserts the same for stage-1 and stage-2 once
+  # they are compiled; this refuses at configure time, for every boot image
+  # including the app, which never includes updater.h.
+  if(CONFIG_DRV_FLASH AND CONFIG_FAMILY_STM32F4)
+    if(NOT "${CONFIG_FLASH_KV_PRIMARY_SECTOR}" STREQUAL "2"
+       OR NOT "${CONFIG_FLASH_KV_SECONDARY_SECTOR}" STREQUAL "3")
+      message(FATAL_ERROR
+        "BOOT_IMAGE='${BOOT_IMAGE}' needs the flash KV store in sectors 2 and 3 "
+        "(HAL_BOOTMAP_KV_PRIMARY_SEC / _SECONDARY_SEC), below the stage-2 and app "
+        "partitions, but the configuration has primary='${CONFIG_FLASH_KV_PRIMARY_SECTOR}' "
+        "secondary='${CONFIG_FLASH_KV_SECONDARY_SECTOR}' (the defaults 6 and 7 are "
+        "inside the app partition). Set CONFIG_FLASH_KV_PRIMARY_SECTOR=2 and "
+        "CONFIG_FLASH_KV_SECONDARY_SECTOR=3, as "
+        "cmake/defconfigs/boot_cortex-m4_stm32f4_nucleo_f401re.defconfig does.")
+    endif()
+  endif()
   add_subdirectory(${SRC_VENDOR})
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/boot/${BOOT_IMAGE})
   set(SOURCES ${CORE_SOURCES} ${BOARD_SOURCES} ${VENDOR_SOURCES})
@@ -455,7 +479,7 @@ endif()
 # consumer's own translation units never saw it. SHELL: keeps `-include` and its
 # path together as two arguments and stops CMake de-duplicating them.
 if(TARGET hal AND GENERATED_NAVHAL_TARGET)
-  target_compile_options(hal INTERFACE "SHELL:-include ${GENERATED_NAVHAL_TARGET}")
+  target_compile_options(hal INTERFACE "SHELL:-include \"${GENERATED_NAVHAL_TARGET}\"")
 endif()
 
 # And the ABI-selecting flags (-mcpu/-mthumb/float ABI, -mmcu, -m64), also only

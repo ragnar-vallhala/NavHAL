@@ -36,6 +36,8 @@ import serial
 
 SYNC = b"NH"
 CMD_INFO, CMD_ERASE, CMD_WRITE, CMD_VERIFY, CMD_RUN = b"I", b"E", b"W", b"V", b"R"
+
+
 ACK, NAK = 0x4B, 0x4E
 CHUNK = 256
 
@@ -48,6 +50,9 @@ ERRS = {
     0x05: "flash erase or program failed",
     0x06: "image does not verify",
     0x07: "write before erase",
+    0x08: "image version is below the rollback floor",
+    0x09: "the key-value store refused the write",
+    0x0A: "write offset is not the next expected offset",
 }
 
 
@@ -70,7 +75,34 @@ def stm32_crc32(data: bytes) -> int:
     return crc
 
 
-def exchange(ser, cmd, payload=b"", what="", timeout=None):
+def read_reply(ser):
+    """Read one reply. Returns (status, code, cmd, data) or None.
+
+    Protocol 2 replies are framed like requests: N H status code cmd len data crc.
+    A protocol 1 loader answers with a bare two-byte status and code, and a
+    version 1 NAK code is never 'H', so the second byte tells them apart.
+    """
+    first = ser.read(2)
+    if len(first) != 2:
+        return None
+    if first != SYNC:
+        return first[0], first[1], 0, b"v1"
+    rest = ser.read(5)
+    if len(rest) != 5:
+        return None
+    status, code, cmd = rest[0], rest[1], rest[2]
+    n = rest[3] | (rest[4] << 8)
+    data = ser.read(n)
+    crc = ser.read(4)
+    if len(data) != n or len(crc) != 4:
+        return None
+    if stm32_crc32(rest + data) != int.from_bytes(crc, "little"):
+        print("  reply failed its CRC")
+        return None
+    return status, code, cmd, data
+
+
+def exchange(ser, cmd, payload=b"", what="", timeout=None, want_data=False):
     ser.write(frame(cmd, payload))
     ser.flush()
     if timeout is not None:
@@ -79,17 +111,17 @@ def exchange(ser, cmd, payload=b"", what="", timeout=None):
         # its watchdog throughout; the host has to be willing to wait.
         was, ser.timeout = ser.timeout, timeout
         try:
-            reply = ser.read(2)
+            reply = read_reply(ser)
         finally:
             ser.timeout = was
     else:
-        reply = ser.read(2)
-    if len(reply) != 2:
+        reply = read_reply(ser)
+    if reply is None:
         print(f"  {what}: no reply")
         return None
-    status, code = reply[0], reply[1]
+    status, code, _cmd, data = reply
     if status == ACK:
-        return code
+        return (code, data) if want_data else code
     print(f"  {what}: refused -- {ERRS.get(code, hex(code))}")
     return None
 
@@ -109,10 +141,18 @@ def main() -> int:
     # not a reply to us.
     ser.reset_input_buffer()
 
-    version = exchange(ser, CMD_INFO, what="info")
-    if version is None:
+    got = exchange(ser, CMD_INFO, what="info", want_data=True)
+    if got is None:
         return 1
-    print(f"  stage-1 recovery protocol v{version}")
+    version, info = got
+    if version < 2 or len(info) != 40:
+        print(f"  loader speaks protocol v{version}; this tool needs v2")
+        return 1
+    print(f"  stage {info[0]}, protocol v{version}, "
+          f"image state {info[1]} (0 invalid, 1 ok, 2 below floor), "
+          f"installed v{int.from_bytes(info[20:24], 'little')}, "
+          f"floor {int.from_bytes(info[24:28], 'little')}, "
+          f"key {info[28:36].hex()}")
     if args.info:
         return 0
 
@@ -131,7 +171,9 @@ def main() -> int:
     while sent < len(body):
         chunk = body[sent:sent + CHUNK]
         payload = sent.to_bytes(4, "little") + chunk
-        if exchange(ser, CMD_WRITE, payload, what=f"write at {sent}") is None:
+        got = exchange(ser, CMD_WRITE, payload, what=f"write at {sent}",
+                       want_data=True)
+        if got is None:
             return 1
         sent += len(chunk)
     print(f"  wrote {sent} bytes")

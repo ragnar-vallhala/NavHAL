@@ -62,6 +62,15 @@ import serial
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "boot_host"))
 import navhal_boot as nb  # noqa: E402
 
+OPENOCD = "openocd"
+IFACE = "interface/stlink.cfg"
+APP_VTOR = 0x08020200   # the app's vector table: base 0x08020000 plus the 512 B header
+
+# What each expected outcome looks like on the console, and which kind it is when
+# there is no console.
+KIND = {r"app: running": "app", r"stage2: update mode": "stage2",
+        r"stage1: recovery": "stage1", r"rollback floor": "floor"}
+
 OTHER_BOARD = {"nucleo_f401re": "navixsm_f401re", "navixsm_f401re": "nucleo_f401re"}
 
 
@@ -78,7 +87,7 @@ def erase_kv(loc):
     suite it happens on every run.
     """
     subprocess.run(
-        ["openocd", "-f", "interface/stlink.cfg",
+        [OPENOCD, "-f", IFACE,
          "-c", f"adapter usb location {loc}",
          "-f", "target/stm32f4x.cfg",
          "-c", "init", "-c", "reset halt",
@@ -115,7 +124,7 @@ def resolve_port(loc):
 
 def flash(loc, path, addr):
     r = subprocess.run(
-        ["openocd", "-f", "interface/stlink.cfg",
+        [OPENOCD, "-f", IFACE,
          "-c", f"adapter usb location {loc}",
          "-f", "target/stm32f4x.cfg",
          "-c", f"program {path} {addr} verify reset exit"],
@@ -126,7 +135,7 @@ def flash(loc, path, addr):
 
 def reset(loc):
     subprocess.run(
-        ["openocd", "-f", "interface/stlink.cfg",
+        [OPENOCD, "-f", IFACE,
          "-c", f"adapter usb location {loc}",
          "-f", "target/stm32f4x.cfg", "-c", "init; reset run; shutdown"],
         capture_output=True, text=True, timeout=90)
@@ -201,7 +210,7 @@ def find_cdc(product, exclude, seconds=15):
     underscores in ID_MODEL."""
     want = product.replace(" ", "_")
     end = time.time() + seconds
-    while time.time() < end:
+    while True:
         for tty in sorted(glob.glob("/dev/ttyACM*")):
             if tty == exclude:
                 continue
@@ -209,12 +218,72 @@ def find_cdc(product, exclude, seconds=15):
                                capture_output=True, text=True, timeout=10)
             if f"ID_MODEL={want}" in r.stdout:
                 return tty
+        if time.time() >= end:
+            return None
         time.sleep(0.25)
-    return None
+
+
+def read_vtor(loc):
+    """SCB->VTOR of the running core, over SWD. Each image points it at its own
+    vector table before it runs, so 0x08020200 means the app is the thing running
+    -- which is how a row is read when there is no console to ask."""
+    r = subprocess.run(
+        [OPENOCD, "-f", IFACE, "-c", f"adapter usb location {loc}",
+         "-f", "target/stm32f4x.cfg", "-c", "init", "-c", "mdw 0xE000ED08", "-c", "shutdown"],
+        capture_output=True, text=True, timeout=60)
+    m = re.search(r"0xe000ed08:\s+([0-9a-fA-F]{8})", r.stdout + r.stderr)
+    return int(m.group(1), 16) if m else None
+
+
+class Observer:
+    """How a row learns what the board did: the console UART when there is one,
+    otherwise SWD and USB. Without a UART the three loader outcomes are told apart
+    by the USB product string ("NavHAL Loader 1" is stage-1's recovery, "Loader 2"
+    is stage-2's update mode), the app by VTOR, and a below-floor refusal by the
+    INFO block's image state, which is stronger than the console line."""
+
+    def __init__(self, loc, port):
+        self.loc, self.port = loc, port
+
+    def wait(self, kind, seconds):
+        """Returns (ok, what was seen)."""
+        if self.port is not None:
+            marker = next(k for k, v in KIND.items() if v == kind)
+            lines = console(self.port, seconds, stop=marker)
+            return (re.search(marker, "\n".join(lines)) is not None,
+                    "console: " + " | ".join(lines[-4:]))
+        end = time.time() + seconds
+        seen = "nothing"
+        while True:
+            vtor = read_vtor(self.loc)
+            l1 = find_cdc("NavHAL Loader 1", None, 0)
+            l2 = find_cdc("NavHAL Loader 2", None, 0)
+            seen = f"vtor={'?' if vtor is None else hex(vtor)}, " \
+                   f"loader-1={'yes' if l1 else 'no'}, loader-2={'yes' if l2 else 'no'}"
+            if kind == "app" and vtor == APP_VTOR and not (l1 or l2):
+                return True, seen
+            if kind == "stage1" and l1:
+                return True, seen
+            if kind == "stage2" and l2:
+                return True, seen
+            if kind == "floor" and l2:
+                tr = Port(l2)
+                try:
+                    tr.set_timeout(1.0)
+                    info = nb.Session(tr).info()
+                    seen += f", INFO image_state={info.image_state}, floor={info.floor}"
+                    return info.image_state == nb.IMG_OLD, seen
+                except nb.ProtocolError as e:
+                    seen += f", INFO failed: {e}"
+                finally:
+                    tr.close()
+            if time.time() >= end:
+                return False, seen
+            time.sleep(1.0)
 
 
 def main():
-    global SIGNER, BOARD
+    global SIGNER, BOARD, OPENOCD, IFACE
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--location", required=True)
@@ -232,12 +301,19 @@ def main():
     ap.add_argument("--power-cycle-cmd", help="shell command that cuts and restores "
                     "the board's power; enables the power-cut rows")
     ap.add_argument("--skip-update", action="store_true")
+    ap.add_argument("--no-uart", action="store_true",
+                    help="no console UART on this bench: read each row from SWD and "
+                         "USB instead, and run the update rows over CDC only")
+    ap.add_argument("--openocd", default="openocd", help="the openocd binary")
+    ap.add_argument("--interface", default="interface/stlink.cfg",
+                    help="openocd interface config (an ST-LINK/V2 dongle that only "
+                         "speaks the legacy protocol wants interface/stlink-hla.cfg)")
     a = ap.parse_args()
-    SIGNER, BOARD = a.signer, a.board
+    SIGNER, BOARD, OPENOCD, IFACE = a.signer, a.board, a.openocd, a.interface
 
-    port = a.port or resolve_port(a.location)
+    port = None if a.no_uart else (a.port or resolve_port(a.location))
     erase_kv(a.location)
-    print(f"  console: {port}\n")
+    print(f"  console: {port or 'none (SWD and USB only; UART rows are not run)'}\n")
     t = a.tmp.rstrip("/")
     s2_img, app_img = f"{t}/m_s2.img", f"{t}/m_app.img"
     sign(a.key, "stage2", 3, a.stage2, s2_img)
@@ -290,20 +366,17 @@ def main():
          r"stage1: recovery", 20),
     ]
 
+    obs = Observer(a.location, port)
     failures = 0
     for name, images, expect, secs in cases:
         for path, addr in images:
             flash(a.location, path, addr)
         reset(a.location)
-        lines = console(port, secs, stop=None)
-        text = "\n".join(lines)
-        ok = re.search(expect, text) is not None
+        ok, seen = obs.wait(KIND[expect], secs)
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
         if not ok:
             failures += 1
-            print(f"         expected /{expect}/, console said:")
-            for l in lines[-6:]:
-                print(f"           {l}")
+            print(f"         expected /{expect}/, saw {seen}")
 
     print(f"\n  {len(cases) - failures}/{len(cases)} refusal cases passed (all at RDP0)")
     total = len(cases)
@@ -322,6 +395,7 @@ def update_rows(a, port, t, s2_img, app_img):
     """Returns (failures, rows). Every row starts from a known state: a good
     stage-2 and an app whose body is damaged, so stage-2 comes up in its loader."""
     loc = a.location
+    obs = Observer(loc, port)
     with open(app_img, "rb") as f:
         image = f.read()
     pub = None
@@ -342,9 +416,9 @@ def update_rows(a, port, t, s2_img, app_img):
         flash(loc, s2_img, "0x08010000")
         flash(loc, bad_app, "0x08020000")
         reset(loc)
-        text = "\n".join(console(port, 20, stop="stage2: update mode"))
-        if "stage2: update mode" not in text:
-            raise RuntimeError("stage-2 did not come up in its loader: " + text[-200:])
+        ok, seen = obs.wait("stage2", 20)
+        if not ok:
+            raise RuntimeError("stage-2 did not come up in its loader: " + seen)
 
     def cut(power):
         if power:
@@ -353,10 +427,10 @@ def update_rows(a, port, t, s2_img, app_img):
             reset(loc)
 
     def running(seconds=25):
-        return "app: running" in "\n".join(console(port, seconds, stop="app: running"))
+        return obs.wait("app", seconds)[0]
 
     def loader_again():
-        return "stage2: update mode" in "\n".join(console(port, 25, stop="stage2: update mode"))
+        return obs.wait("stage2", 25)[0]
 
     def transport(kind):
         if kind == "uart":
@@ -399,7 +473,10 @@ def update_rows(a, port, t, s2_img, app_img):
         finally:
             tr.close()
 
-    kinds = ["uart"] + (["cdc"] if a.cdc else [])
+    no_uart = getattr(a, "no_uart", False) or port is None
+    kinds = ([] if no_uart else ["uart"]) + (["cdc"] if (a.cdc or no_uart) else [])
+    if no_uart:
+        print("  UART update rows: not run (needs a USB-serial adapter on the loader UART)")
     for kind in kinds:
         try:
             to_loader()

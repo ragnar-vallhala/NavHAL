@@ -155,6 +155,60 @@ the vehicle disables it while armed (`hal_boot_entry_disable()`). CDC
 enumeration (about 495 ms) is the largest single boot term and is bounded by a
 window of roughly 750 ms; a board with nothing plugged in boots normally.
 
+### 3.1 When the rollback floor rises
+
+Stage-2 raises the floor to an app's version on the boot path, as soon as that app
+has verified and is not below the floor, and **before** the app has shown it is
+healthy (`boot/stage2/main.c`, "the floor advances to what is about to run"). That
+is deliberate and this is the reason: the signature cannot tell a downgrade from
+a rollback, only the floor can, and a floor that rose only after a healthy run
+would leave a window in which an old, validly signed image with a known fault
+could be flashed and booted again. The cost is that a signed new image that
+crashloops has already locked out the previous version, so the way out of a bad
+release is to sign and flash a fixed newer one, never to go back. That is a
+release-process rule as much as a firmware one: **a version number is published
+only after the image has been run on a bench unit.** Raising the floor after the
+first healthy run instead would reverse that trade, and it is a policy choice for
+the owner, not a code question; the code change is small if it is wanted.
+
+### 3.2 What an application needs to ask for update mode
+
+An application that wants to enter update mode from its own protocol (a NavLink
+command, say) with no byte sequence involved needs:
+
+1. `CONFIG_BOOT_BLOCK=y` (needs `CONFIG_DRV_RESET=y`). This compiles
+   `hal_boot_request()`, `hal_boot_set_prepare()`, `hal_boot_entry_disable()` and
+   the boot block, without the console matcher. `CONFIG_BOOT_SNIFFER=y` adds the
+   matcher and selects it.
+2. The boot block in RAM: **16 bytes at the very start of RAM**
+   (`0x20000000` on the F401), in a `.noinit (NOLOAD)` output section placed first,
+   at the same address in the app and in both loaders. A project linking with a
+   NavHAL linker script (a board script, or `app.ld`, which includes
+   `src/arch/armv7e-m/link/cortex-m4.ld`) already has it and needs nothing. A
+   project with its **own** linker script must add, ahead of `.data` and `.bss`:
+
+   ```
+   .noinit (NOLOAD) : {
+     . = ALIGN(8);
+     _snoinit = .;
+     KEEP(*(.noinit*))
+     . = _snoinit + 16;
+     . = ALIGN(8);
+     _enoinit = .;
+   } > RAM
+   ```
+
+   The section must start at the RAM origin, because the loaders and the app
+   share it at a fixed address, and `.data`/`.bss` must start after it.
+3. For a slot image, the vector table at `0x08020200` (flash origin of the app
+   plus the 512-byte header), and VTOR written from the image's own table (the
+   vaios change already does this), because a loader's `jump_to` sets VTOR and
+   then the app's own start-up must not overwrite it with a hard-coded address.
+
+The call is `hal_boot_request()`: it writes the request, recomputes the check word
+and resets, after running the prepare hook if one is set. While armed, the app
+calls `hal_boot_entry_disable()` and the request is refused with `HAL_ERR_BUSY`.
+
 ## 4. Update protocol, version 2
 
 Version 1 is `boot/common/updater.h`: `'N' 'H' cmd len_lo len_hi payload[len]

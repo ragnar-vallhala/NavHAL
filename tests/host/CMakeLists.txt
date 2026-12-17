@@ -128,6 +128,7 @@ add_executable(tests_host_drivers
   test_spi_driver.c
   test_clock_driver.c
   test_flash_driver.c
+  test_flash_powerfail.c
   test_mpu.c
   test_adc_driver.c
 
@@ -154,6 +155,12 @@ add_executable(tests_host_drivers
   ${NAVHAL_ROOT}/src/arch/armv7e-m/mpu/mpu.c
   ${NAVHAL_ROOT}/src/utils/util.c
 )
+# The key/value store is built with its two flash primitives routed to the
+# simulator in test_flash_powerfail.c, so a power cut can be injected anywhere.
+set_source_files_properties(
+  ${NAVHAL_ROOT}/src/vendor/stm32/flash/flash.c
+  PROPERTIES COMPILE_DEFINITIONS "NAVHAL_HOST_FLASH_SIM")
+
 target_include_directories(tests_host_drivers PRIVATE
   ${NAVHAL_ROOT}/include
   ${NAVHAL_ROOT}/include/port/cortex-m7

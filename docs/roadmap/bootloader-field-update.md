@@ -351,6 +351,15 @@ runs the update rows over CDC only. The UART rows are **not run: they need a
 USB-serial adapter on the loader UART**, and the power-cut rows need a relay;
 both are hardware the bench does not have.
 
+The first `--no-uart` run on that bench read `VTOR = 0x1FFF0000` (the ST ROM
+bootloader) on every row: openocd's reset through the legacy HLA driver, with no NRST
+wire on the dongle, lands in the system bootloader, while a software reset
+(`st-flash --connect-under-reset reset`) boots the chain correctly. The script
+therefore flashes without resetting and resets by a chosen method: `--reset-mode
+sysresetreq` (a SYSRESETREQ written over SWD), or `--reset-cmd` for any shell
+command, with `--openocd-cmd 'reset_config none'` for commands openocd should run
+before `init`. Which of these works on that probe is not yet known.
+
 ### 4.6 What a host does, in order
 
 ```

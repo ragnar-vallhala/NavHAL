@@ -136,5 +136,60 @@ class UpdateRows(unittest.TestCase):
         self.assertEqual(n, 12, out)         # (2 + 2 + 2) per transport
 
 
+
+@unittest.skipIf(serial is None, "pyserial not installed")
+class OpenocdCommands(unittest.TestCase):
+    """What boot_matrix asks openocd and the shell to do, with no board."""
+
+    def capture(self, fn, **mod):
+        calls = []
+        saved = {k: getattr(bm, k) for k in ("OCD_PRE", "RESET_MODE", "RESET_CMD")}
+        orig = bm.subprocess.run
+        bm.subprocess.run = lambda argv, **k: (calls.append((argv, k)) or
+                                              argparse.Namespace(stdout="Verified OK", stderr="", returncode=0))
+        try:
+            for k, v in mod.items():
+                setattr(bm, k, v)
+            fn()
+        finally:
+            bm.subprocess.run = orig
+            for k, v in saved.items():
+                setattr(bm, k, v)
+        return calls
+
+    def cmds(self, argv):
+        return [argv[i + 1] for i, x in enumerate(argv) if x == "-c"]
+
+    def test_default_reset_is_reset_run(self):
+        (argv, _), = self.capture(lambda: bm.reset("1-1"))
+        self.assertEqual(self.cmds(argv)[-3:], ["init", "reset run", "shutdown"])
+
+    def test_sysresetreq_mode_writes_aircr_and_does_not_use_reset(self):
+        (argv, _), = self.capture(lambda: bm.reset("1-1"), RESET_MODE="sysresetreq")
+        c = self.cmds(argv)
+        self.assertIn("mww 0xE000ED0C 0x05FA0004", c)
+        self.assertFalse(any(x.startswith("reset") for x in c))
+
+    def test_a_reset_command_replaces_openocd_entirely(self):
+        (argv, k), = self.capture(lambda: bm.reset("1-1"), RESET_CMD="st-flash reset")
+        self.assertEqual(argv, "st-flash reset")
+        self.assertTrue(k["shell"])
+
+    def test_extra_openocd_commands_come_before_init(self):
+        (argv, _), = self.capture(lambda: bm.read_vtor("1-1"),
+                                  OCD_PRE=["reset_config none"])
+        c = self.cmds(argv)
+        self.assertLess(c.index("reset_config none"), c.index("init"))
+
+    def test_flashing_does_not_reset_the_board(self):
+        (argv, _), = self.capture(lambda: bm.flash("1-1", "/x.img", "0x08020000"))
+        self.assertFalse(any("reset" in x for x in self.cmds(argv)))
+
+    def test_erasing_the_kv_halts_instead_of_resetting_when_not_in_openocd_mode(self):
+        (argv, _), = self.capture(lambda: bm.erase_kv("1-1"), RESET_MODE="sysresetreq")
+        c = self.cmds(argv)
+        self.assertIn("halt", c)
+        self.assertNotIn("reset halt", c)
+
 if __name__ == "__main__":
     unittest.main()

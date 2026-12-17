@@ -64,6 +64,9 @@ import navhal_boot as nb  # noqa: E402
 
 OPENOCD = "openocd"
 IFACE = "interface/stlink.cfg"
+OCD_PRE = []          # extra openocd commands run before `init`, e.g. "reset_config none"
+RESET_MODE = "openocd"  # "openocd": `reset run`; "sysresetreq": write AIRCR over SWD
+RESET_CMD = None      # a shell command that resets the board, replacing both
 APP_VTOR = 0x08020200   # the app's vector table: base 0x08020000 plus the 512 B header
 
 # What each expected outcome looks like on the console, and which kind it is when
@@ -86,13 +89,10 @@ def erase_kv(loc):
     shipped unit that never happens; on a bench that shares a board with the test
     suite it happens on every run.
     """
-    subprocess.run(
-        [OPENOCD, "-f", IFACE,
-         "-c", f"adapter usb location {loc}",
-         "-f", "target/stm32f4x.cfg",
-         "-c", "init", "-c", "reset halt",
-         "-c", "flash erase_sector 0 2 3", "-c", "shutdown"],
-        capture_output=True, text=True, timeout=180)
+    # `reset halt` is a reset, and on a probe with no NRST the reset can land in the
+    # ST ROM bootloader; the other modes just halt, which is all this needs.
+    ocd(loc, ["reset halt" if RESET_MODE == "openocd" and not RESET_CMD else "halt",
+              "flash erase_sector 0 2 3", "shutdown"], 180)
 
 
 def resolve_port(loc):
@@ -122,23 +122,37 @@ def resolve_port(loc):
     raise RuntimeError(f"probe {want} at {loc} has no ttyACM")
 
 
+def ocd(loc, cmds, timeout):
+    """One openocd session: the interface and target, the extra commands from
+    --openocd-cmd, init, then `cmds`."""
+    argv = [OPENOCD, "-f", IFACE, "-c", f"adapter usb location {loc}",
+            "-f", "target/stm32f4x.cfg"]
+    for c in OCD_PRE:
+        argv += ["-c", c]
+    argv += ["-c", "init"]
+    for c in cmds:
+        argv += ["-c", c]
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+
+
 def flash(loc, path, addr):
-    r = subprocess.run(
-        [OPENOCD, "-f", IFACE,
-         "-c", f"adapter usb location {loc}",
-         "-f", "target/stm32f4x.cfg",
-         "-c", f"program {path} {addr} verify reset exit"],
-        capture_output=True, text=True, timeout=180)
+    # No reset here: a case resets once, by the chosen method, after all its images.
+    r = ocd(loc, [f"program {path} {addr} verify", "shutdown"], 180)
     if "Verified OK" not in (r.stdout + r.stderr):
         raise RuntimeError(f"flashing {path} at {addr} failed")
 
 
 def reset(loc):
-    subprocess.run(
-        [OPENOCD, "-f", IFACE,
-         "-c", f"adapter usb location {loc}",
-         "-f", "target/stm32f4x.cfg", "-c", "init; reset run; shutdown"],
-        capture_output=True, text=True, timeout=90)
+    if RESET_CMD:
+        subprocess.run(RESET_CMD, shell=True, capture_output=True, text=True,
+                       timeout=90)
+    elif RESET_MODE == "sysresetreq":
+        # SCB->AIRCR: VECTKEY 0x05FA, SYSRESETREQ. A reset the core asks for
+        # itself, which needs no NRST wire and takes the same boot path as a
+        # button press on the board.
+        ocd(loc, ["halt", "mww 0xE000ED0C 0x05FA0004", "shutdown"], 90)
+    else:
+        ocd(loc, ["reset run", "shutdown"], 90)
 
 
 def console(port, seconds, stop=None):
@@ -227,10 +241,7 @@ def read_vtor(loc):
     """SCB->VTOR of the running core, over SWD. Each image points it at its own
     vector table before it runs, so 0x08020200 means the app is the thing running
     -- which is how a row is read when there is no console to ask."""
-    r = subprocess.run(
-        [OPENOCD, "-f", IFACE, "-c", f"adapter usb location {loc}",
-         "-f", "target/stm32f4x.cfg", "-c", "init", "-c", "mdw 0xE000ED08", "-c", "shutdown"],
-        capture_output=True, text=True, timeout=60)
+    r = ocd(loc, ["mdw 0xE000ED08", "shutdown"], 60)
     m = re.search(r"0xe000ed08:\s+([0-9a-fA-F]{8})", r.stdout + r.stderr)
     return int(m.group(1), 16) if m else None
 
@@ -283,7 +294,7 @@ class Observer:
 
 
 def main():
-    global SIGNER, BOARD, OPENOCD, IFACE
+    global SIGNER, BOARD, OPENOCD, IFACE, OCD_PRE, RESET_MODE, RESET_CMD
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--location", required=True)
@@ -308,8 +319,17 @@ def main():
     ap.add_argument("--interface", default="interface/stlink.cfg",
                     help="openocd interface config (an ST-LINK/V2 dongle that only "
                          "speaks the legacy protocol wants interface/stlink-hla.cfg)")
+    ap.add_argument("--openocd-cmd", action="append", default=[],
+                    help="an openocd command to run before init, repeatable; "
+                         "e.g. 'reset_config none' for a probe with no NRST wire")
+    ap.add_argument("--reset-mode", choices=["openocd", "sysresetreq"], default="openocd",
+                    help="how to reset the board: openocd's `reset run`, or a "
+                         "SYSRESETREQ written over SWD (no NRST needed)")
+    ap.add_argument("--reset-cmd", help="a shell command that resets the board, "
+                    "e.g. 'st-flash --connect-under-reset reset'; replaces --reset-mode")
     a = ap.parse_args()
     SIGNER, BOARD, OPENOCD, IFACE = a.signer, a.board, a.openocd, a.interface
+    OCD_PRE, RESET_MODE, RESET_CMD = a.openocd_cmd, a.reset_mode, a.reset_cmd
 
     port = None if a.no_uart else (a.port or resolve_port(a.location))
     erase_kv(a.location)

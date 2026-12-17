@@ -33,15 +33,36 @@ the roadmap for what one such run established.
 
   tools/boot_matrix.py --location 3-1 --port /dev/ttyACM0 --key k.sec \\
       --stage1 s1.bin --stage2 s2.bin --app app.bin
+
+Second half (the field-update rows, protocol v2): with the board in stage-2's
+loader, upload over the console UART and, with --cdc, again over USB CDC, using
+tools/boot_host/navhal_boot.py, then: resume after a dropped link, a reset in the
+middle of the write, a reset in the middle of the erase, and (only if
+--power-cycle-cmd is given, because an agent cannot pull a plug) the same two
+with the power actually cut. Each upload row ends with the app running, which is
+the only result that counts. It also prints the times the design note lists as
+not yet measured: erase, per-chunk write, verify, and reset to first reply.
+
+  --board navixsm_f401re --cdc --power-cycle-cmd 'relayctl cycle 2'
+
+--skip-update runs only the refusal rows above.
 """
 
 import argparse
+import glob
+import os
 import re
+import statistics
 import subprocess
 import sys
 import time
 
 import serial
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "boot_host"))
+import navhal_boot as nb  # noqa: E402
+
+OTHER_BOARD = {"nucleo_f401re": "navixsm_f401re", "navixsm_f401re": "nucleo_f401re"}
 
 
 def erase_kv(loc):
@@ -126,9 +147,13 @@ def console(port, seconds, stop=None):
     return out
 
 
-def sign(key, partition, version, body, out):
-    subprocess.run(["./build-sign/navhal_sign", "--partition", partition,
-                    "--board", "nucleo_f401re", "--key", key, "--version", str(version),
+SIGNER = "./build-sign/navhal_sign"
+BOARD = "nucleo_f401re"
+
+
+def sign(key, partition, version, body, out, board=None):
+    subprocess.run([SIGNER, "--partition", partition,
+                    "--board", board or BOARD, "--key", key, "--version", str(version),
                     "--in", body, "--out", out],
                    capture_output=True, text=True, check=True, timeout=60)
 
@@ -141,7 +166,55 @@ def corrupt(path, out, offset):
     open(out, "wb").write(data)
 
 
+def v1_magic(path, out):
+    """The same image with the version 1 magic: it must fail closed."""
+    data = bytearray(open(path, "rb").read())
+    data[0:4] = (0x4D49484E).to_bytes(4, "little")
+    open(out, "wb").write(data)
+
+
+class Port:
+    """A pyserial port as a navhal_boot transport."""
+
+    def __init__(self, path, baud=115200):
+        self.path = path
+        self.s = serial.Serial(path, baud, timeout=2)
+
+    def write(self, b):
+        self.s.write(b)
+
+    def flush(self):
+        self.s.flush()
+
+    def read(self, n):
+        return self.s.read(n)
+
+    def set_timeout(self, t):
+        self.s.timeout = t
+
+    def close(self):
+        self.s.close()
+
+
+def find_cdc(product, exclude, seconds=15):
+    """The ttyACM whose USB product string is `product`. udev writes spaces as
+    underscores in ID_MODEL."""
+    want = product.replace(" ", "_")
+    end = time.time() + seconds
+    while time.time() < end:
+        for tty in sorted(glob.glob("/dev/ttyACM*")):
+            if tty == exclude:
+                continue
+            r = subprocess.run(["udevadm", "info", "-q", "property", "-n", tty],
+                               capture_output=True, text=True, timeout=10)
+            if f"ID_MODEL={want}" in r.stdout:
+                return tty
+        time.sleep(0.25)
+    return None
+
+
 def main():
+    global SIGNER, BOARD
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--location", required=True)
@@ -151,7 +224,16 @@ def main():
     ap.add_argument("--stage2", required=True, help="stage-2 body, unsigned")
     ap.add_argument("--app", required=True, help="app body, unsigned")
     ap.add_argument("--tmp", default="/tmp")
+    ap.add_argument("--board", default="nucleo_f401re", choices=sorted(OTHER_BOARD))
+    ap.add_argument("--signer", default=SIGNER)
+    ap.add_argument("--pubkey", help="public key file for the host-side checks; "
+                                     "derived from --key's .pub next to it when omitted")
+    ap.add_argument("--cdc", action="store_true", help="repeat the update rows over USB CDC")
+    ap.add_argument("--power-cycle-cmd", help="shell command that cuts and restores "
+                    "the board's power; enables the power-cut rows")
+    ap.add_argument("--skip-update", action="store_true")
     a = ap.parse_args()
+    SIGNER, BOARD = a.signer, a.board
 
     port = a.port or resolve_port(a.location)
     erase_kv(a.location)
@@ -167,6 +249,13 @@ def main():
     corrupt(s2_img, f"{t}/m_s2_badsig.img", 0x30)
     corrupt(app_img, f"{t}/m_app_badsig.img", 0x30)
     sign(a.key, "app", 1, a.app, f"{t}/m_app_old.img")
+    # Header v2 refusals: right signature, wrong destination.
+    sign(a.key, "app", 9, a.app, f"{t}/m_app_otherboard.img", board=OTHER_BOARD[BOARD])
+    # A stage-2 type image placed in the app slot, and an app type image placed in
+    # the stage-2 slot. Each is validly signed and fits; only the type is wrong.
+    sign(a.key, "stage2", 9, a.app, f"{t}/m_s2type_in_app_slot.img")
+    sign(a.key, "app", 9, a.stage2, f"{t}/m_apptype_in_s2_slot.img")
+    v1_magic(app_img, f"{t}/m_app_v1magic.img")
 
     cases = [
         ("good chain boots the app",
@@ -181,6 +270,18 @@ def main():
         ("app older than the floor -> refused",
          [(f"{t}/m_app_old.img", "0x08020000")],
          r"rollback floor", 20),
+        ("app signed for the other board -> refused",
+         [(f"{t}/m_app_otherboard.img", "0x08020000")],
+         r"stage2: update mode", 20),
+        ("stage-2 type image in the app slot -> refused",
+         [(f"{t}/m_s2type_in_app_slot.img", "0x08020000")],
+         r"stage2: update mode", 20),
+        ("version 1 header magic -> refused",
+         [(f"{t}/m_app_v1magic.img", "0x08020000")],
+         r"stage2: update mode", 20),
+        ("app type image in the stage-2 slot -> stage-1 goes to recovery",
+         [(f"{t}/m_apptype_in_s2_slot.img", "0x08010000")],
+         r"stage1: recovery", 20),
         ("corrupt stage-2 body -> stage-1 goes to recovery",
          [(f"{t}/m_s2_bad.img", "0x08010000")],
          r"stage1: recovery", 20),
@@ -204,8 +305,175 @@ def main():
             for l in lines[-6:]:
                 print(f"           {l}")
 
-    print(f"\n  {len(cases) - failures}/{len(cases)} cases passed (all at RDP0)")
+    print(f"\n  {len(cases) - failures}/{len(cases)} refusal cases passed (all at RDP0)")
+    total = len(cases)
+    if not a.skip_update:
+        f2, n2 = update_rows(a, port, t, s2_img, app_img)
+        failures += f2
+        total += n2
+    print(f"\n  {total - failures}/{total} cases passed overall")
     return 1 if failures else 0
+
+
+# ---- the field-update rows (protocol v2) -------------------------------------
+
+
+def update_rows(a, port, t, s2_img, app_img):
+    """Returns (failures, rows). Every row starts from a known state: a good
+    stage-2 and an app whose body is damaged, so stage-2 comes up in its loader."""
+    loc = a.location
+    with open(app_img, "rb") as f:
+        image = f.read()
+    pub = None
+    pubpath = a.pubkey or re.sub(r"\.sec$", ".pub", a.key)
+    if os.path.exists(pubpath):
+        with open(pubpath, "rb") as f:
+            pub = f.read()
+    bad_app = f"{t}/m_app_bad.img"
+    results, timings = [], {"erase": [], "write_chunk": [], "verify": [], "reset_to_info": []}
+
+    def record(name, ok, detail=""):
+        results.append(ok)
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
+        if not ok and detail:
+            print(f"         {detail}")
+
+    def to_loader():
+        flash(loc, s2_img, "0x08010000")
+        flash(loc, bad_app, "0x08020000")
+        reset(loc)
+        text = "\n".join(console(port, 20, stop="stage2: update mode"))
+        if "stage2: update mode" not in text:
+            raise RuntimeError("stage-2 did not come up in its loader: " + text[-200:])
+
+    def cut(power):
+        if power:
+            subprocess.run(a.power_cycle_cmd, shell=True, check=True, timeout=60)
+        else:
+            reset(loc)
+
+    def running(seconds=25):
+        return "app: running" in "\n".join(console(port, seconds, stop="app: running"))
+
+    def loader_again():
+        return "stage2: update mode" in "\n".join(console(port, 25, stop="stage2: update mode"))
+
+    def transport(kind):
+        if kind == "uart":
+            return Port(port)
+        tty = find_cdc("NavHAL Loader 2", port)
+        if tty is None:
+            raise RuntimeError("no CDC device named 'NavHAL Loader 2' appeared")
+        return Port(tty)
+
+    def timed_upload(kind):
+        tr = transport(kind)
+        try:
+            tr.set_timeout(0.5)   # a loader that has just reset needs a moment
+            s = nb.Session(tr)
+            t0 = time.perf_counter()
+            info = None
+            for _ in range(20):
+                try:
+                    info = s.info()
+                    break
+                except nb.ProtocolError:
+                    time.sleep(0.25)
+            if info is None:
+                raise RuntimeError("no INFO answer from the loader")
+            timings["reset_to_info"].append(time.perf_counter() - t0)
+            assert info.stage == 2, f"INFO says stage {info.stage}"
+            assert info.board_id == nb.BOARDS[a.board], f"INFO says board {info.board_id}"
+            if pub is not None:
+                assert info.key_fp == nb.key_fingerprint(pub), "key fingerprint differs"
+            h = nb.check_structure(image)
+            s.check_fit(info, h)
+            t0 = time.perf_counter(); s.erase(); timings["erase"].append(time.perf_counter() - t0)
+            off = 0
+            while off < len(image):
+                t0 = time.perf_counter()
+                off = s.write(off, image[off:off + nb.CHUNK])
+                timings["write_chunk"].append(time.perf_counter() - t0)
+            t0 = time.perf_counter(); s.verify(); timings["verify"].append(time.perf_counter() - t0)
+            s.run()
+        finally:
+            tr.close()
+
+    kinds = ["uart"] + (["cdc"] if a.cdc else [])
+    for kind in kinds:
+        try:
+            to_loader()
+            timed_upload(kind)
+            record(f"upload, verify, run over {kind} -> app running", running())
+        except Exception as e:
+            record(f"upload, verify, run over {kind} -> app running", False, repr(e))
+
+        try:
+            to_loader()
+            tr = transport(kind)
+            s = nb.Session(tr)
+            s.info(); s.erase()
+            half = (len(image) // 2) // nb.CHUNK * nb.CHUNK
+            off = 0
+            while off < half:
+                off = s.write(off, image[off:off + nb.CHUNK])
+            tr.close()                       # the link drops
+            tr = transport(kind)
+            s = nb.Session(tr)
+            st = s.status()
+            ok = (st.state == nb.ST_WRITING and st.next_off == half and
+                  st.crc_so_far == nb.crc32_mpeg2(image[:half]))
+            while ok and off < len(image):
+                off = s.write(off, image[off:off + nb.CHUNK])
+            if ok:
+                s.verify(); s.run()
+            tr.close()
+            record(f"link dropped at {half} B, resumed from STATUS over {kind} -> app running",
+                   ok and running(), f"STATUS said {st}")
+        except Exception as e:
+            record(f"link dropped, resumed over {kind} -> app running", False, repr(e))
+
+        for label, power in [("reset", False), ("power cut", True)]:
+            if power and not a.power_cycle_cmd:
+                continue
+            for where in ("erase", "write"):
+                name = f"{label} during {where} over {kind}, then a full upload -> app running"
+                try:
+                    to_loader()
+                    tr = transport(kind)
+                    s = nb.Session(tr)
+                    s.info()
+                    if where == "erase":
+                        tr.write(nb.frame(nb.CMD_ERASE)); tr.flush()
+                        time.sleep(0.3)      # in the middle of the sector erase
+                    else:
+                        s.erase()
+                        off = 0
+                        stop_at = min(16 * nb.CHUNK, len(image) // 2 // nb.CHUNK * nb.CHUNK)
+                        while off < stop_at:
+                            off = s.write(off, image[off:off + nb.CHUNK])
+                    tr.close()
+                    cut(power)
+                    if not loader_again():
+                        record(name, False, "no loader after the cut: the partial image was not refused")
+                        continue
+                    timed_upload(kind)
+                    record(name, running())
+                except Exception as e:
+                    record(name, False, repr(e))
+
+    def stat(k):
+        v = timings[k]
+        if not v:
+            return "no samples"
+        return (f"n={len(v)} mean {statistics.mean(v) * 1000:.0f} ms, "
+                f"max {max(v) * 1000:.0f} ms")
+    print("\n  measured (host side, includes the link):")
+    print(f"    erase of the app partition : {stat('erase')}")
+    print(f"    write of one 256 B chunk   : {stat('write_chunk')}")
+    print(f"    verify (hash + signature)  : {stat('verify')}")
+    print(f"    reset to first INFO answer : {stat('reset_to_info')}")
+    return results.count(False), len(results)
 
 
 if __name__ == "__main__":

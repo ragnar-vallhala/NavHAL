@@ -144,6 +144,16 @@ cmake -B build-stage1 -DBOOT_IMAGE=stage1 \
 cmake --build build-stage1 -j
 ```
 
+The NAVIXSM-F401RE has the same three images and its own fragment,
+`cmake/defconfigs/boot_cortex-m4_stm32f4_navixsmf401re.defconfig`, with linker
+scripts under `src/board/navixsmf401re/boot/`. The part is the same STM32F401RE,
+so the flash map and the header are identical; what differs is the console UART
+(USART2), the HSE and the USB pins, all of which come from the board. Both loaders
+set the USB product string to "NavHAL Loader 1" / "NavHAL Loader 2" before
+enumerating, and the serial number is derived from the part's unique id, so a host
+can tell update mode from the application and one board from another without
+guessing by port name.
+
 The fragment is passed explicitly rather than defaulted from the toolchain file,
 because the options it sets -- a CDC stack, the crypto backend, the key-value
 store moved to sectors 2 and 3 -- have no business in an ordinary firmware build.

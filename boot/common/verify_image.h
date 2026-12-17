@@ -33,12 +33,13 @@
  * @brief Is the image at @p base signed by the key this unit carries?
  *
  * @param base     Partition base: the image header, not the payload.
+ * @param type     The image type this partition holds, HAL_BOOTMAP_TYPE_*.
  * @param max_body Largest body the partition can hold, used to bound the
  *                 header's length field before it bounds the hash.
  * @return true only when the magic, the length, the digest and the signature all
  *         agree.
  */
-bool boot_image_is_good(uint32_t base, uint32_t max_body);
+bool boot_image_is_good(uint32_t base, uint32_t max_body, uint16_t type);
 
 /**
  * @brief Version field of the image header at @p base.

@@ -128,7 +128,7 @@ def console(port, seconds, stop=None):
 
 def sign(key, partition, version, body, out):
     subprocess.run(["./build-sign/navhal_sign", "--partition", partition,
-                    "--key", key, "--version", str(version),
+                    "--board", "nucleo_f401re", "--key", key, "--version", str(version),
                     "--in", body, "--out", out],
                    capture_output=True, text=True, check=True, timeout=60)
 

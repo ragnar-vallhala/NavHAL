@@ -37,17 +37,19 @@ Everything below is stated against the F401RE map: stage-1 `0x08000000`
 the host has to reproduce it.
 
 ```
-header  (512 B, at the partition base)
-  +0x00  magic    u32   0x4D49484E ("NHIM" in a hex dump), little-endian
-  +0x04  version  u32   monotonic
-  +0x08  length   u32   body bytes after the header
-  +0x0C  digest   u8[32] SHA-256( header[0x00..0x0C) || body )
-  +0x2C  sig      u8[64] Ed25519( digest )
-  +0x6C  pad      zeros to 0x200
-body    (at +0x200)     vector table first; 512 B aligned for VTOR
+header  (512 B, at the partition base), format version 2
+  +0x00  magic       u32      0x3249484E ("NHI2" in a hex dump), little-endian
+  +0x04  version     u32      monotonic
+  +0x08  length      u32      body bytes after the header
+  +0x0C  image_type  u16      1 stage-2, 2 app
+  +0x0E  board_id    u16      1 nucleo_f401re, 2 navixsm_f401re; never 0
+  +0x10  digest      u8[32]   SHA-256( header[0x00..0x10) || body )
+  +0x30  sig         u8[64]   Ed25519( digest )
+  +0x70  pad         0xFF to 0x200
+body    (at +0x200)          vector table first; 512 B aligned for VTOR
 ```
 
-* **What is signed:** magic, version, length and the whole body, through the
+* **What is signed:** magic, version, length, image type, board id and the whole body, through the
   digest. The signature covers the digest, not the message, which is what lets
   stage-1 hash a 384 KiB image from flash in place without buffering it.
 * **Version and anti-rollback:** `version` is compared against a floor held in
@@ -56,25 +58,25 @@ body    (at +0x200)     vector table first; 512 B aligned for VTOR
   could roll stage-2 back is the same thing that could rewrite the floor).
 * **`length` is clamped to the partition before it bounds the hash.** Kept as is.
 
-### 1.1 Two changes to make before any unit ships
+### 1.1 Two changes made before any unit ships
 
 Both are cheap now (only bench boards exist, so there is no field to migrate)
 and expensive after, because the header is the root of trust's input format.
 
-**(a) Bind the image to what it is for.** The signed prefix today is magic,
-version and length. Nothing says "this is an app" or "this is for the Navix SM".
+**(a) Bind the image to what it is for (done, header format version 2).** The
+version 1 signed prefix was magic, version and length. Nothing said "this is an app" or "this is for the Navix SM".
 A signed app image is therefore accepted by stage-1 into the stage-2 partition
 (it verifies; it then jumps to a vector table linked for `0x08020200` and
 crashes), and an image signed for a Nucleo is accepted by a Navix SM. Neither is
 a security hole, since the key holder signed both, but both are the kind of
-operator error that bricks a bench board and wastes an afternoon. Proposal:
-extend the signed prefix with `image_type` (u16: 1 stage-2, 2 app) and
+operator error that bricks a bench board and wastes an afternoon. Version 2
+extends the signed prefix with `image_type` (u16: 1 stage-2, 2 app) and
 `board_id` (u16, allocated in `hal_bootmap.h`), and have the verifier reject a
-mismatch. That is a format version bump (header `magic` changes, so old images
-fail closed), and the signer, the verifier and the roundtrip test move together.
+mismatch. The header `magic` changed, so version 1 images fail closed: a board flashed with
+version 1 images needs its stage-2 and app re-signed and reflashed over SWD (or
+stage-1 recovery for stage-2). Only bench boards are affected.
 
-**(b) Make the rollback floor tamper-proof.** See section 2.1: today anyone with
-console access can set it.
+**(b) Make the rollback floor tamper-proof (done, protocol v2).** See section 2.1.
 
 ### 1.2 Key custody
 
@@ -268,7 +270,10 @@ writing. `crc_so_far` is CRC-32/MPEG-2 over the bytes accepted since the erase,
 the same function as the frame CRC.
 
 Error codes `0x00`-`0x09` are unchanged; new: `0x0A` ERR_ORDER (write offset is
-not `next_off`). `0x0B` ERR_BOARD arrives with header v2.
+not `next_off`). A wrong image type or board id is reported as `ERR_VERIFY`
+(`0x06`) by `V` and `R`, like any other image the verifier refuses; a host that
+wants to say why checks the image header against `INFO.board_id` and the stage
+before it sends anything.
 
 ### 4.3 `INFO` data, 40 bytes, little-endian
 
@@ -394,9 +399,9 @@ Three pieces, in `tools/` here, so the repo that owns the format owns the
 tools. the Navigator Firmware page and uploader are built against section
 4 and `tools/boot_host/` (below), not against Rust re-derivations of the header.
 
-1. **`navhal_sign`** (exists): `--genkey`, `--partition stage2|app --key
-   --version N --in body.bin --out image.bin`. Grows `--board`, and
-   `--type`, per 1.1(a).
+1. **`navhal_sign`** (exists): `--genkey`, `--partition stage2|app --board
+   nucleo_f401re|navixsm_f401re --key --version N --in body.bin --out
+   image.bin`.
 2. **`navhal_boot` host library + CLI** (new, Python first): `info`, `upload
    <image>` (steps in 4.6, with resume), `verify`, `run`, and `enter` (send the
    sniffer sequence). Transport-agnostic: serial port path or a CDC device. This
@@ -495,4 +500,4 @@ Items 1 and 3 are for him; none of them blocks PR 1.
     `tools/recover.py` is the v1 ancestor and is replaced by it. Navigator
     may carry its own uploader as long as it passes the conformance vectors.
     `recover.py`'s error table stops at `0x07`; the codes `0x08` ROLLBACK and
-    `0x09` STORE, and v2's `0x0A`, `0x0B`, are in section 4.2.
+    `0x09` STORE, and v2's `0x0A`, are in section 4.2.

@@ -46,7 +46,7 @@ static int fail(const char *what) {
 /* The verifier, written the way stage-1 will: clamp length first, hash the
  * signed prefix then the body, check the signature over that digest. */
 static int verify_image(const uint8_t *image, size_t image_len, uint32_t max_body,
-                        const uint8_t *pk) {
+                        const uint8_t *pk, uint16_t type, uint16_t board) {
   if (image_len < HAL_BOOTMAP_HEADER_SIZE)
     return 0;
   const hal_boot_image_header_t *h = (const hal_boot_image_header_t *)image;
@@ -54,6 +54,8 @@ static int verify_image(const uint8_t *image, size_t image_len, uint32_t max_bod
     return 0;
   if (h->length == 0u || h->length > max_body)
     return 0; /* clamped before it bounds the hash */
+  if (h->image_type != type || h->board_id != board)
+    return 0; /* for another partition or another board */
   if (image_len < HAL_BOOTMAP_HEADER_SIZE + h->length)
     return 0;
 
@@ -97,7 +99,7 @@ int main(int argc, char **argv) {
     return fail("could not generate a key");
 
   snprintf(cmd, sizeof cmd,
-           "%s --partition app --key /tmp/navhal_k.sec --version 7 "
+           "%s --partition app --board nucleo_f401re --key /tmp/navhal_k.sec --version 7 "
            "--in /tmp/navhal_body.bin --out /tmp/navhal_image.bin >/dev/null",
            tool);
   if (system(cmd) != 0)
@@ -128,14 +130,27 @@ int main(int argc, char **argv) {
   else
     printf("  ok   version 7 is in the header\n");
 
-  if (verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk))
+  if (verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk, HAL_BOOTMAP_TYPE_APP, HAL_BOOTMAP_BOARD_NUCLEO_F401RE))
     printf("  ok   the firmware's verifier accepts what the tool signed\n");
   else
     failures += fail("the firmware's verifier rejected a good image");
 
+  /* Bound to what it is for: the same signed bytes are refused as the wrong
+   * image type and for the wrong board. */
+  if (!verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk, HAL_BOOTMAP_TYPE_STAGE2,
+                    HAL_BOOTMAP_BOARD_NUCLEO_F401RE))
+    printf("  ok   an app image is refused as stage-2\n");
+  else
+    failures += fail("an app image was accepted as stage-2");
+  if (!verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk, HAL_BOOTMAP_TYPE_APP,
+                    HAL_BOOTMAP_BOARD_NAVIXSM_F401RE))
+    printf("  ok   an image for one board is refused on another\n");
+  else
+    failures += fail("an image for another board was accepted");
+
   /* One byte of the body, well past the header. */
   image[HAL_BOOTMAP_HEADER_SIZE + 1234u] ^= 0x01u;
-  if (!verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk))
+  if (!verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk, HAL_BOOTMAP_TYPE_APP, HAL_BOOTMAP_BOARD_NUCLEO_F401RE))
     printf("  ok   one flipped body byte is rejected\n");
   else
     failures += fail("a tampered body still verified");
@@ -143,10 +158,20 @@ int main(int argc, char **argv) {
 
   /* And the header's own fields are covered: version is inside the digest. */
   ((hal_boot_image_header_t *)image)->version = 8u;
-  if (!verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk))
+  if (!verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk, HAL_BOOTMAP_TYPE_APP, HAL_BOOTMAP_BOARD_NUCLEO_F401RE))
     printf("  ok   editing version is rejected -- the digest covers it\n");
   else
     failures += fail("version could be edited without breaking the signature");
+  ((hal_boot_image_header_t *)image)->version = 7u;
+
+  /* The type and board fields are inside the digest too: editing them to fit a
+   * different target breaks the signature rather than retargeting the image. */
+  ((hal_boot_image_header_t *)image)->board_id = HAL_BOOTMAP_BOARD_NAVIXSM_F401RE;
+  if (!verify_image(image, n, HAL_BOOTMAP_APP_USABLE, pk, HAL_BOOTMAP_TYPE_APP,
+                    HAL_BOOTMAP_BOARD_NAVIXSM_F401RE))
+    printf("  ok   editing the board id is rejected -- the digest covers it\n");
+  else
+    failures += fail("the board id could be edited without breaking the signature");
 
   printf("\n%s\n", failures ? "FAILURES" : "all checks passed");
   return failures ? 1 : 0;

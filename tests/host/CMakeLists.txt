@@ -48,6 +48,7 @@ add_executable(tests_host
   test_boot_sniffer.c
   test_boot_crypto.c
   test_boot_updater.c
+  test_usb_cdc_str.c
 
   ${NAVHAL_ROOT}/tests/navtest_state.c
 

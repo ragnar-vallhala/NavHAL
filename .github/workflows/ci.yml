@@ -207,6 +207,14 @@ jobs:
           cmake --build build-sign -j
           ctest --test-dir build-sign --output-on-failure
 
+      - name: Boot host library and vectors
+        run: |
+          # The reference uploader against the shared vectors and a simulated
+          # loader. No serial port and no signing key are involved. PyNaCl lets
+          # the signature checks run; without it they skip.
+          python3 -m pip install pynacl
+          python3 -m unittest discover -s tests/boot_host -v
+
   # Cross-compile the on-target navtest ELF. Uploads the binary as a
   # workflow artifact so the (separate) renode.yml workflow can consume
   # it without rebuilding. Cortex-M specific.

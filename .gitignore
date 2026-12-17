@@ -3,6 +3,7 @@ build-*/
 *.elf
 *.bin
 *.json
+!tests/vectors/**
 .cache/
 node_modules/
 dist/

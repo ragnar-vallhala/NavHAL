@@ -193,6 +193,30 @@ hal_status_t hal_boot_mark_healthy(void);
  */
 hal_status_t hal_boot_account_attempt(void);
 
+#if NAVHAL_CONFIG_DRV_FLASH
+/** The key-value store key that holds the rollback floor (see ::hal_flash_read). */
+#define HAL_BOOT_KV_KEY_ROLLBACK_FLOOR 0x21u
+
+/**
+ * @brief Read the rollback floor: the lowest image version stage-2 will accept.
+ *
+ * Read-only on purpose. The floor is raised by stage-2, to the version of an
+ * image it has verified, and by nothing else; an application can look at it (to
+ * show it, or to refuse to ship a build below it) and has no way to lower it
+ * through this API. The store itself does not enforce ownership of the key, so an
+ * application that writes ::HAL_BOOT_KV_KEY_ROLLBACK_FLOOR directly with
+ * hal_flash_save defeats rollback protection -- do not.
+ *
+ * @param[out] floor The version, or 0 when none has been recorded yet (a
+ *                   fresh unit), which is also what stage-2 treats as no floor.
+ * @retval HAL_OK              Read, or no floor recorded (@p floor = 0).
+ * @retval HAL_ERR_INVALID_ARG @p floor is NULL.
+ * @retval HAL_ERR_IO          A record exists and failed its CRC, or has the
+ *                             wrong length; @p floor = 0.
+ */
+hal_status_t hal_boot_rollback_floor(uint32_t *floor);
+#endif /* NAVHAL_CONFIG_DRV_FLASH */
+
 #if NAVHAL_CONFIG_BOOT_SNIFFER
 /* -------------------------------------------------------------------------- *
  * Watcher

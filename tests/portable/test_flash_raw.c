@@ -19,7 +19,6 @@
 #include "navhal_port_flash.h"
 #include "navtest/navtest.h"
 #include "navtest/navtest_pil.h"
-#include "family/flash_reg.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,12 +28,11 @@
  * after an erase) and the flash region reads as zeros, so a key/value store that
  * has to erase a sector -- and checks that it did -- cannot work there. The F4
  * Renode platform does model it. Skipped on the F767 PIL job only; on hardware
- * and on the F4 PIL job the test runs. FLASH_ACR_DCEN exists on the F4 family
- * header and not the F7 one (which has ARTEN instead). */
-#if defined(FLASH_ACR_DCEN)
-#define KV_SKIP_ON_UNMODELLED_FLASH() ((void)0)
-#else
+ * and on the F4 PIL job the test runs; other ports have no such skip. */
+#if defined(NAVHAL_CONFIG_FAMILY_STM32F7) && NAVHAL_CONFIG_FAMILY_STM32F7
 #define KV_SKIP_ON_UNMODELLED_FLASH() NAVTEST_SKIP_ON_PIL()
+#else
+#define KV_SKIP_ON_UNMODELLED_FLASH() ((void)0)
 #endif
 
 void test_flash_storage_integration(void) {

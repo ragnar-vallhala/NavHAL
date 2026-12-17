@@ -36,6 +36,7 @@
  * USB CDC 1.2 / PSTN 1.2 for the ACM subclass.
  */
 
+#include "internal/usb_cdc_str.h"
 #include "common/hal_usb_cdc.h"
 
 #if NAVHAL_CONFIG_DRV_USB_CDC
@@ -189,19 +190,11 @@ static void build_serial(void) {}
 #endif
 
 hal_status_t hal_usb_cdc_set_product(const char *name) {
-  if (name == NULL || name[0] == '\0')
-    return HAL_ERR_INVALID_ARG;
   if (usb_inited)
     return HAL_ERR_BUSY; /* the host may already have read the old string */
-  uint32_t n = 0;
-  while (name[n] != '\0' && n < PRODUCT_MAX) {
-    product_str[n] = name[n];
-    n++;
-  }
-  if (name[n] != '\0')
-    return HAL_ERR_INVALID_ARG; /* too long: refuse rather than truncate */
-  product_str[n] = '\0';
-  return HAL_OK;
+  /* Refused whole: a name that does not fit leaves the old one untouched. */
+  return usb_cdc_str_set(product_str, PRODUCT_MAX, name) ? HAL_OK
+                                                         : HAL_ERR_INVALID_ARG;
 }
 
 /* -------------------------------------------------------------------------- *

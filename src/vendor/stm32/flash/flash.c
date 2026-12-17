@@ -71,6 +71,17 @@
  */
 #define FLASH_BSY_SPINS 400000000UL
 
+/* Set when the controller did not finish (the wait timed out). The primitives
+ * then stop without touching FLASH_CR -- writing it while BSY is set is ignored
+ * at best -- and the public operations report it instead of carrying on. */
+static hal_status_t s_flash_fault = HAL_OK;
+
+static hal_status_t _flash_fault_take_(void) {
+  hal_status_t f = s_flash_fault;
+  s_flash_fault = HAL_OK;
+  return f;
+}
+
 static hal_status_t _flash_wait_(void) {
   uint32_t spins = FLASH_BSY_SPINS;
   while (FLASH_SR & FLASH_SR_BSY) {
@@ -160,11 +171,17 @@ static void _flash_erase_sector_(uint8_t sector) {
 #else
 static void _flash_erase_sector_(uint8_t sector) {
   _flash_unlock_();
-  (void)_flash_wait_();
+  if (_flash_wait_() != HAL_OK) {
+    s_flash_fault = HAL_ERR_TIMEOUT; /* busy before we began: leave CR alone */
+    return;
+  }
   FLASH_CR &= ~FLASH_CR_SNB_Msk;
   FLASH_CR |= FLASH_CR_SER | ((sector & 0xF) << FLASH_CR_SNB_Pos);
   FLASH_CR |= FLASH_CR_STRT;
-  (void)_flash_wait_();
+  if (_flash_wait_() != HAL_OK) {
+    s_flash_fault = HAL_ERR_TIMEOUT; /* still erasing: no CR write, no lock */
+    return;
+  }
   FLASH_CR &= ~FLASH_CR_SER;
   _flash_lock_();
   _flash_cache_flush_();
@@ -206,7 +223,10 @@ static void _flash_program_half_word_(uint32_t addr, uint16_t data) {
 #else
 static void _flash_program_half_word_(uint32_t addr, uint16_t data) {
   _flash_unlock_();
-  (void)_flash_wait_();
+  if (_flash_wait_() != HAL_OK) {
+    s_flash_fault = HAL_ERR_TIMEOUT;
+    return;
+  }
   FLASH_CR &= ~FLASH_CR_PSIZE_Msk;
   FLASH_CR |= (0x1U << FLASH_CR_PSIZE_Pos); // x16 programming
   FLASH_CR |= FLASH_CR_PG;
@@ -216,7 +236,10 @@ static void _flash_program_half_word_(uint32_t addr, uint16_t data) {
    * variant above for why this is required). Harmless on Cortex-M4. */
   NAVHAL_FLASH_DSB();
 
-  (void)_flash_wait_();
+  if (_flash_wait_() != HAL_OK) {
+    s_flash_fault = HAL_ERR_TIMEOUT;
+    return;
+  }
   FLASH_CR &= ~FLASH_CR_PG;
   _flash_lock_();
   _flash_dcache_sync_(addr, 2u);
@@ -413,6 +436,8 @@ static uint16_t _flash_fletcher16_(uint32_t addr, uint32_t len) {
  * un-erased flash. */
 static bool _flash_erase_checked_(uint8_t sector) {
   _flash_erase_sector_(sector);
+  if (_flash_fault_take_() != HAL_OK)
+    return false;
   if (sector == (uint8_t)PRIMARY_FLASH_SECTOR)
     return _blank_(KV_P_START, KV_P_END - KV_P_START);
   return _blank_(KV_S_START, KV_S_END - KV_S_START);
@@ -446,6 +471,8 @@ static void _flash_finish_compaction_(uint32_t len) {
   if (!_flash_erase_checked_(PRIMARY_FLASH_SECTOR))
     return;
   _flash_copy_(KV_P_START, KV_S_START, len);
+  if (_flash_fault_take_() != HAL_OK)
+    return; /* the copy back did not all land: keep the sealed copy */
   _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
 }
 
@@ -484,14 +511,18 @@ static hal_status_t _flash_compact_storage_(void) {
     _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
     return HAL_ERR_NO_MEM;
   }
+  if (_flash_fault_take_() != HAL_OK)
+    return HAL_ERR_TIMEOUT; /* a draft the next call will drop */
   uint32_t len = dst - KV_S_START;
   /* Seal: length and checksum first, the magic half-word last. */
   _flash_program_half_word_(dst + 2u, (uint16_t)(len >> 1));
   _flash_program_half_word_(dst + 4u, _flash_fletcher16_(KV_S_START, len));
   _flash_program_half_word_(dst, (uint16_t)(FLASH_COMMIT_MAGIC |
                                             ((uint16_t)FLASH_COMMIT_SIG << 8)));
+  if (_flash_fault_take_() != HAL_OK)
+    return HAL_ERR_TIMEOUT; /* an unsealed draft: the primary is still whole */
   _flash_finish_compaction_(len);
-  return HAL_OK;
+  return _flash_fault_take_();
 }
 
 /* ---- Public API --------------------------------------------------------- */
@@ -499,7 +530,10 @@ static hal_status_t _flash_compact_storage_(void) {
 static hal_status_t stm32_flash_save(uint8_t key, const uint8_t *value,
                                      uint8_t size) {
   /* value non-NULL and size != 0: validated by the public layer. */
+  (void)_flash_fault_take_();
   _flash_recover_();
+  if (_flash_fault_take_() != HAL_OK)
+    return HAL_ERR_TIMEOUT;
   uint32_t span = FLASH_HDR + (((uint32_t)size + 1u) & ~1u);
   uint32_t p = _flash_find_next_free();
   if (p == 0u || p + span > KV_P_END) {
@@ -519,6 +553,8 @@ static hal_status_t stm32_flash_save(uint8_t key, const uint8_t *value,
   hal_status_t status = _flash_write_data_(p + FLASH_HDR, value, size);
   if (status != HAL_OK)
     return status;
+  if (_flash_fault_take_() != HAL_OK)
+    return HAL_ERR_TIMEOUT; /* never commit a record whose body did not land */
   _flash_program_half_word_(
       p, (uint16_t)(FLASH_MAGIC_NUMBER | ((uint16_t)key << 8)));
   const hal_flash_record_t *rec = _rec_at_(p);
@@ -527,7 +563,7 @@ static hal_status_t stm32_flash_save(uint8_t key, const uint8_t *value,
   /* Only now does the old value go. A cut before this line leaves two valid
    * records of the key and a lookup takes the later one. */
   (void)_flash_delete_valid_(key, rec);
-  return HAL_OK;
+  return _flash_fault_take_();
 }
 
 static hal_status_t stm32_flash_read(uint8_t key, uint8_t *value,
@@ -560,11 +596,12 @@ static hal_status_t stm32_flash_delete(uint8_t key) {
 }
 
 static hal_status_t stm32_flash_erase(void) {
+  (void)_flash_fault_take_();
   /* The copy first: a copy that survives while the primary is erased would be
    * "recovered" back over what the caller asked to erase. */
   _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
   _flash_erase_sector_(PRIMARY_FLASH_SECTOR);
-  return HAL_OK;
+  return _flash_fault_take_();
 }
 
 static bool stm32_flash_needs_compaction(void) {

@@ -1083,6 +1083,14 @@ void test_conformance_usb_cdc_attach_rx_callback_rejects_null(void) {
   TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_INVALID_ARG, (uint32_t)hal_usb_cdc_attach_rx_callback(NULL));
 }
 
+/* Whatever state init is in, a name that is not a name is an argument error. The
+ * accepting path is not asserted here: it succeeds before init and is BUSY after,
+ * and the suite cannot know which side of init an earlier case left it on. */
+void test_conformance_usb_cdc_set_product_rejects_null_and_empty(void) {
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_INVALID_ARG, (uint32_t)hal_usb_cdc_set_product(NULL));
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_INVALID_ARG, (uint32_t)hal_usb_cdc_set_product(""));
+}
+
 #endif /* NAVHAL_CONFIG_DRV_USB_CDC */
 
 #if NAVHAL_CONFIG_DRV_WATCHDOG
@@ -1564,6 +1572,7 @@ NAVTEST_CASE_DECL(test_conformance_dma_remaining_rejects_null_cfg);
 NAVTEST_CASE_DECL(test_conformance_dma_remaining_rejects_null_out);
 #if NAVHAL_CONFIG_DRV_USB_CDC
 NAVTEST_CASE_DECL(test_conformance_usb_cdc_attach_rx_callback_rejects_null);
+NAVTEST_CASE_DECL(test_conformance_usb_cdc_set_product_rejects_null_and_empty);
 #endif
 #if NAVHAL_CONFIG_DRV_SDIO
 NAVTEST_CASE_DECL(test_conformance_sdio_attach_callback_rejects_null);
@@ -2370,6 +2379,7 @@ static const navtest_case_t conformance_cases[] = {
 #endif
 #if NAVHAL_CONFIG_DRV_USB_CDC
     NAVTEST_CASE(test_conformance_usb_cdc_attach_rx_callback_rejects_null),
+    NAVTEST_CASE(test_conformance_usb_cdc_set_product_rejects_null_and_empty),
 #endif
 #if NAVHAL_CONFIG_DRV_SDIO
     NAVTEST_CASE(test_conformance_sdio_attach_callback_rejects_null),

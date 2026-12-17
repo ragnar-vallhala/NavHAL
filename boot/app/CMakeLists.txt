@@ -2,7 +2,7 @@
 #
 # Needs signing before stage-2 will run it:
 #   arm-none-eabi-objcopy -O binary build-app/boot/app/app body.bin
-#   ./build-sign/navhal_sign --partition app --key k.sec --version 1 \
+#   ./build-sign/navhal_sign --partition app --board nucleo_f401re --key k.sec --version 1 \
 #        --in body.bin --out app.img
 #   # flash app.img at 0x08020000 -- the header goes first
 #

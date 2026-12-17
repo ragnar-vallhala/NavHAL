@@ -111,14 +111,36 @@ config DRV_CRC
       (Cortex-M4/M7); on the ATmega328P, which has no CRC peripheral, it is a
       bitwise software CRC-32 fallback.
 
-config BOOT_SNIFFER
-    bool "Enable boot block and console watcher"
+config BOOT_BLOCK
+    bool "Enable the boot block and boot-request API"
     depends on DRV_RESET
     default n
     help
-      Compile the hal_boot_* API: a boot block in uninitialised RAM that
-      survives a reset, and a matcher that watches a received byte stream for
-      a magic sequence and reboots into the bootloader when it sees one.
+      Compile the hal_boot_* API without the console watcher: a boot block in
+      uninitialised RAM that survives a reset, the crashloop attempt counter,
+      and hal_boot_request(), which leaves a request for the bootloader and
+      resets. This is what an application needs to ask for update mode from its
+      own protocol, with no byte sequence involved.
+
+      Requires DRV_RESET, which is how the request is acted on, and the .noinit
+      boot-block section at the start of RAM. Every board linker script gets
+      that from the shared arch script (src/arch/armv7e-m/link); a project that
+      brings its own linker script must reserve the same 16 bytes at the same
+      address (see docs/roadmap/bootloader-field-update.md). Entering the
+      bootloader is not itself privileged -- the bootloader verifies
+      signatures -- but whoever can call hal_boot_request() can reboot the
+      board, so hal_boot_entry_disable() exists for states where that must not
+      happen.
+
+config BOOT_SNIFFER
+    bool "Enable the console watcher for the boot request"
+    depends on DRV_RESET
+    select BOOT_BLOCK
+    default n
+    help
+      Compile the matcher that watches a received byte stream for a magic
+      sequence and reboots into the bootloader when it sees one. Selects
+      BOOT_BLOCK, which carries the boot block and hal_boot_request().
 
       This is the way back into a board whose application is misbehaving, so
       the bytes must reach the matcher from an interrupt or from a DMA ring

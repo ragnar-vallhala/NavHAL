@@ -28,8 +28,8 @@
  * half is what stage-1 carries.
  *
  *   navhal_sign --genkey --key k.sec --pub k.pub
- *   navhal_sign --partition stage2|app --key k.sec --version N \
- *               --in body.bin --out image.bin
+ *   navhal_sign --partition stage2|app --board nucleo_f401re|navixsm_f401re \
+ *               --key k.sec --version N --in body.bin --out image.bin
  *
  * --partition is explicit rather than inferred from the file's size, because the
  * two have different maxima and signing a stage-2 image against the app's bound
@@ -48,10 +48,22 @@
 struct partition {
   const char *name;
   uint32_t usable;
+  uint16_t type;
 };
 static const struct partition partitions[] = {
-    {"stage2", HAL_BOOTMAP_STAGE2_USABLE},
-    {"app", HAL_BOOTMAP_APP_USABLE},
+    {"stage2", HAL_BOOTMAP_STAGE2_USABLE, HAL_BOOTMAP_TYPE_STAGE2},
+    {"app", HAL_BOOTMAP_APP_USABLE, HAL_BOOTMAP_TYPE_APP},
+};
+
+/* Board ids come from hal_bootmap.h and nowhere else, so the name a person types
+ * here cannot drift from the value the loader compares against. */
+struct board {
+  const char *name;
+  uint16_t id;
+};
+static const struct board boards[] = {
+    {"nucleo_f401re", HAL_BOOTMAP_BOARD_NUCLEO_F401RE},
+    {"navixsm_f401re", HAL_BOOTMAP_BOARD_NAVIXSM_F401RE},
 };
 
 static int die(const char *msg) {
@@ -106,6 +118,7 @@ static int genkey(const char *sec_path, const char *pub_path) {
 
 int main(int argc, char **argv) {
   const char *key = NULL, *pub = NULL, *in = NULL, *out = NULL, *part = NULL;
+  const char *board_name = NULL;
   unsigned long version = 0;
   int do_genkey = 0;
 
@@ -122,6 +135,8 @@ int main(int argc, char **argv) {
       out = argv[++i];
     else if (!strcmp(argv[i], "--partition") && i + 1 < argc)
       part = argv[++i];
+    else if (!strcmp(argv[i], "--board") && i + 1 < argc)
+      board_name = argv[++i];
     else if (!strcmp(argv[i], "--version") && i + 1 < argc)
       version = strtoul(argv[++i], NULL, 0);
     else
@@ -130,8 +145,8 @@ int main(int argc, char **argv) {
 
   if (do_genkey)
     return (key && pub) ? genkey(key, pub) : die("--genkey needs --key and --pub");
-  if (!key || !in || !out || !part)
-    return die("need --partition, --key, --in and --out");
+  if (!key || !in || !out || !part || !board_name)
+    return die("need --partition, --board, --key, --in and --out");
 
   const struct partition *p = NULL;
   for (size_t i = 0; i < sizeof partitions / sizeof partitions[0]; i++)
@@ -139,6 +154,13 @@ int main(int argc, char **argv) {
       p = &partitions[i];
   if (!p)
     return die("--partition must be stage2 or app");
+
+  const struct board *bd = NULL;
+  for (size_t i = 0; i < sizeof boards / sizeof boards[0]; i++)
+    if (!strcmp(boards[i].name, board_name))
+      bd = &boards[i];
+  if (!bd)
+    return die("--board must be nucleo_f401re or navixsm_f401re");
 
   uint8_t *body = NULL, *sk = NULL;
   size_t body_len = 0, sk_len = 0;
@@ -163,8 +185,10 @@ int main(int argc, char **argv) {
   h.magic = (uint32_t)HAL_BOOTMAP_IMAGE_MAGIC;
   h.version = (uint32_t)version;
   h.length = (uint32_t)body_len;
+  h.image_type = p->type;
+  h.board_id = bd->id;
 
-  /* The digest covers the first 12 bytes of the header, then the body -- the
+  /* The digest covers the first 16 bytes of the header, then the body -- the
    * same order and extent the verifier uses. */
   if (hal_boot_hash_split(h.digest, (const uint8_t *)&h,
                           HAL_BOOTMAP_SIGNED_PREFIX, body, body_len) != HAL_OK)
@@ -179,8 +203,8 @@ int main(int argc, char **argv) {
   if (write_file(out, image, sizeof h + body_len) != 0)
     return die("cannot write --out");
 
-  printf("%s: %s, version %lu, body %zu bytes, image %zu bytes\n", out, p->name,
-         version, body_len, sizeof h + body_len);
+  printf("%s: %s for %s, version %lu, body %zu bytes, image %zu bytes\n", out,
+         p->name, bd->name, version, body_len, sizeof h + body_len);
   printf("  sha256 ");
   for (size_t i = 0; i < 32; i++)
     printf("%02x", h.digest[i]);

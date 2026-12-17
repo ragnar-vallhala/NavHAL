@@ -54,7 +54,7 @@
 extern "C" {
 #endif
 
-#if NAVHAL_CONFIG_BOOT_SNIFFER
+#if NAVHAL_CONFIG_BOOT_BLOCK
 
 /** @brief Marks the boot block as seeded by firmware rather than left by chance. */
 #define HAL_BOOT_MAGIC 0xB007C0DEu
@@ -107,6 +107,7 @@ typedef struct {
 /** @brief The boot block itself, shared with the bootloader at a fixed address. */
 extern volatile hal_boot_block_t _sboot;
 
+#if NAVHAL_CONFIG_BOOT_SNIFFER
 /**
  * @brief The byte sequence the watcher looks for.
  *
@@ -114,6 +115,7 @@ extern volatile hal_boot_block_t _sboot;
  * than a style choice — see ::hal_boot_match_byte.
  */
 extern const uint8_t hal_boot_seq[HAL_BOOT_SEQ_LEN];
+#endif /* NAVHAL_CONFIG_BOOT_SNIFFER */
 
 /* -------------------------------------------------------------------------- *
  * Boot block
@@ -191,6 +193,7 @@ hal_status_t hal_boot_mark_healthy(void);
  */
 hal_status_t hal_boot_account_attempt(void);
 
+#if NAVHAL_CONFIG_BOOT_SNIFFER
 /* -------------------------------------------------------------------------- *
  * Watcher
  * -------------------------------------------------------------------------- */
@@ -232,6 +235,7 @@ void hal_boot_feed(const uint8_t *data, uint16_t len);
 
 /** @brief Drop any partial match, as after a link drop. */
 void hal_boot_match_reset(void);
+#endif /* NAVHAL_CONFIG_BOOT_SNIFFER */
 
 /* -------------------------------------------------------------------------- *
  * Entry policy
@@ -303,7 +307,7 @@ hal_status_t hal_boot_request(void);
  */
 hal_status_t hal_boot_request_target(uint32_t request);
 
-#endif /* NAVHAL_CONFIG_BOOT_SNIFFER */
+#endif /* NAVHAL_CONFIG_BOOT_BLOCK */
 
 #ifdef __cplusplus
 } /* extern "C" */

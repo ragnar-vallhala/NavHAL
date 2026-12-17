@@ -47,6 +47,8 @@ add_executable(tests_host
   test_hal_status.c
   test_boot_sniffer.c
   test_boot_crypto.c
+  test_boot_updater.c
+  test_usb_cdc_str.c
 
   ${NAVHAL_ROOT}/tests/navtest_state.c
 
@@ -60,6 +62,8 @@ add_executable(tests_host
   # Boot watcher: portable by construction -- no register access, and the only
   # hardware it touches is the reset, which the suite stubs out.
   ${NAVHAL_ROOT}/src/common/hal_boot.c
+  # The loader's frame server, with flash, verifier and reset stubbed under it.
+  ${NAVHAL_ROOT}/boot/common/updater.c
   # All three Ed25519 backends at once: the corpus has to run against each, and
   # only one of them can wear the hal_boot_crypto symbols per build.
   # the image digest and its entry point, which the suite checks against FIPS
@@ -89,7 +93,15 @@ set_source_files_properties(
   ${NAVHAL_ROOT}/src/utils/crypto/tweetnacl/tweetnacl.c
   PROPERTIES COMPILE_OPTIONS "-fno-sanitize=shift-base")
 
+# updater.h refuses to compile unless the KV store sits below the stage-2
+# partition, so the two translation units that include it are told it does.
+set_source_files_properties(
+  ${NAVHAL_ROOT}/boot/common/updater.c test_boot_updater.c
+  PROPERTIES COMPILE_DEFINITIONS
+  "NAVHAL_CONFIG_FLASH_KV_PRIMARY_SECTOR=2;NAVHAL_CONFIG_FLASH_KV_SECONDARY_SECTOR=3")
+
 target_include_directories(tests_host PRIVATE
+  ${NAVHAL_ROOT}/boot/common
   ${NAVHAL_ROOT}/src/utils/crypto/sha256
   ${NAVHAL_ROOT}/src/utils/crypto/monocypher
   ${NAVHAL_ROOT}/src/utils/crypto/tweetnacl

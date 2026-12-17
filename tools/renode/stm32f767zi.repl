@@ -1,3 +1,12 @@
+// NOT MODELLED: the internal flash controller (FLASH_CR/SR/KEYR/OPTCR at
+// 0x40023C00). Register writes are swallowed -- CR keeps STRT set after an erase,
+// OPTCR reads 0 -- and the flash region reads as zeros, so nothing that erases or
+// programs the internal flash can pass on this platform. The tests that need it
+// (the key/value store in tests/portable/test_flash_raw.c) skip on this job with
+// NAVTEST_SKIP_ON_PIL; the F401 platform models the controller and runs them.
+// To lift the skip: add a flash controller peripheral here (Renode has an
+// STM32F4 one; check whether the F7 register layout can reuse it) and remove
+// KV_SKIP_ON_UNMODELLED_FLASH from test_flash_raw.c.
 // Renode platform for the STM32F767ZI PIL run.
 //
 // Reuses Renode's mainline STM32F746 CPU model (register-compatible with the

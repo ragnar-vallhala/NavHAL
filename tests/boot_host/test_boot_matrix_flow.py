@@ -87,6 +87,49 @@ class UpdateRows(unittest.TestCase):
         self.assertEqual(n, 4, out)          # upload, resume, reset x2
         self.assertIn("erase of the app partition", out)
 
+    def test_without_a_console_the_cdc_rows_run_from_swd_and_usb(self):
+        """No UART: rows are read from VTOR and the USB product string, and the
+        update rows run over CDC only."""
+        dev = tb.FakeLoader(stage=2, board=2)
+        st = {"app": False, "seen": 0}
+        saved = (bm.flash, bm.reset, bm.read_vtor, bm.Port, bm.find_cdc, bm.console)
+
+        def reset(loc):
+            dev.erased, dev.next_off, dev.crc = False, 0, 0xFFFFFFFF
+            dev.rx = dev.out = b""
+            st["app"] = False
+            st["seen"] = dev.resets     # an R sent after this reset starts the app
+
+        def vtor(loc):
+            if dev.resets > st["seen"]:
+                st["app"] = True
+            return bm.APP_VTOR if st["app"] else 0x08010200
+
+        bm.flash = lambda loc, path, addr: None
+        bm.reset = reset
+        bm.read_vtor = vtor
+        bm.console = lambda *a_, **k_: self.fail("the console must not be read")
+        bm.Port = lambda path, baud=115200: Wire(dev)
+        bm.find_cdc = lambda product, exclude, seconds=15: (
+            None if (st["app"] or "Loader 1" in product) else "/dev/ttyACM9")
+        a = argparse.Namespace(
+            location="1-1", key=os.path.join(HERE, "no.sec"),
+            pubkey=os.path.join(tb.VEC_DIR, tb.VEC["public_key_file"]),
+            board="navixsm_f401re", cdc=False, no_uart=True, power_cycle_cmd=None)
+        out = io.StringIO()
+        try:
+            with redirect_stdout(out):
+                fails, n = bm.update_rows(
+                    a, None, "/tmp",
+                    os.path.join(tb.VEC_DIR, "stage2_navixsm_v3.img"),
+                    os.path.join(tb.VEC_DIR, "app_navixsm_v7.img"))
+        finally:
+            (bm.flash, bm.reset, bm.read_vtor, bm.Port, bm.find_cdc,
+             bm.console) = saved
+        self.assertEqual(fails, 0, out.getvalue())
+        self.assertEqual(n, 4, out.getvalue())     # upload, resume, reset x2, CDC only
+        self.assertIn("UART update rows: not run", out.getvalue())
+
     def test_cdc_and_power_rows_are_added_when_asked(self):
         fails, n, out = self.run_rows(cdc=True, power="true")
         self.assertEqual(fails, 0, out)

@@ -24,6 +24,37 @@
  * simple key/value store backed by the on-chip Flash, with wear-levelling
  * compaction between a primary and secondary sector. All functions use the
  * @c hal_flash_ prefix and return ::hal_status_t.
+ *
+ * @par Key allocation
+ * One byte of key space, shared by NavHAL and the application:
+ *  - 0x00-0x1F reserved;
+ *  - 0x20-0x2F NavHAL. 0x21 is the bootloader's rollback floor (a 4-byte
+ *    little-endian version, written only by stage-2); an application may read it
+ *    and must not write it, because lowering it defeats rollback protection;
+ *  - 0x30-0xFF the application.
+ *
+ * @par Power-fail behaviour
+ * A power cut at any point of a save, delete or compaction leaves the store
+ * readable, and every key either at the value it had or at the value being
+ * written; a key that was not being touched is never lost or changed. That is
+ * done by ordering the writes (a record becomes valid in its last step, the one
+ * it replaces is deleted only after that, and compaction seals its copy before
+ * it erases the original). An interrupted compaction is finished or discarded by
+ * the next call into the store, so the first read or save after a cut may erase a
+ * sector. This is checked on the host by cutting the power at every flash program
+ * and erase of each operation (@c tests/host/test_flash_powerfail.c); it has not
+ * been checked on a board.
+ *
+ * Recovery runs at the start of EVERY operation, reads included, so the first
+ * read or save after a cut can erase up to two sectors and stall for that long.
+ * Do one store operation at start-up, with nothing armed, so it never happens in
+ * flight. The seal on an interrupted compaction is a length and a Fletcher-16
+ * checksum: an erase that was cut can leave cells that read as 1 now and as 0
+ * later, and what keeps such a copy from being trusted is that checksum, so the
+ * guarantee above rests on it and on nothing else. The on-flash format is unchanged: flash written by
+ * earlier versions reads correctly, and flash written by this one is read
+ * correctly by earlier versions except in the window after a cut that left two
+ * valid records of one key, where they return the older.
  */
 
 #ifndef HAL_FLASH_H
@@ -73,14 +104,19 @@ hal_status_t hal_flash_save(uint8_t key, const uint8_t *value, uint8_t size);
  * @param key   User key.
  * @param value Destination buffer.
  * @param size  Out: number of bytes written to @p value.
- * @return ::HAL_OK, or ::HAL_ERR if the key is not found / CRC mismatch.
+ * @return ::HAL_OK, or ::HAL_ERR. The two failures are told apart by @p size:
+ *         **@p size == 0 means the key is absent**; **@p size > 0 means a record
+ *         was found and its CRC did not match** (@p value holds what was read).
+ *         If a power cut left two valid records of one key, the newer is read.
  */
 hal_status_t hal_flash_read(uint8_t key, uint8_t *value, uint8_t *size);
 
 /**
  * @brief Delete the value stored under a key.
  * @param key User key.
- * @return ::HAL_OK, or ::HAL_ERR if the key is not found.
+ * @return ::HAL_OK, or ::HAL_ERR if the key is not found. Every valid record of
+ *         the key is deleted, so a stale one a power cut left behind cannot
+ *         reappear.
  */
 hal_status_t hal_flash_delete(uint8_t key);
 

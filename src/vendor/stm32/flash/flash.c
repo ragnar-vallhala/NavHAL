@@ -25,6 +25,7 @@
  * Flash, with compaction between a primary and secondary sector.
  */
 
+#include "common/hal_cache.h"
 #include "common/hal_watchdog.h"
 #include "internal/hal_flash_ops.h"
 #include "navhal_port_flash.h"
@@ -123,6 +124,25 @@ static void _flash_cache_flush_(void) {
   FLASH_ACR = keep | on;      /* back on, but only what was on before */
 }
 
+/* The Cortex-M7's own L1 data cache sits above the flash accelerator and is not
+ * touched by the ART reset above: a line read before a program or an erase keeps
+ * answering with what the flash held then. The store reads back what it has just
+ * written (the record it is about to validate, the chain it extends, a sector it
+ * has just erased), so each program and erase drops the lines it changed. Flash
+ * is never written through the cache, so a line is never dirty and dropping it
+ * loses nothing. Compiled out where there is no cache driver. */
+#if NAVHAL_CONFIG_DRV_CACHE
+static void _flash_dcache_sync_(uint32_t addr, uint32_t len) {
+  if (!hal_dcache_is_enabled())
+    return;
+  uint32_t a = addr & ~31u;
+  uint32_t e = (addr + len + 31u) & ~31u;
+  (void)hal_dcache_invalidate((void *)(uintptr_t)a, e - a);
+}
+#else
+#define _flash_dcache_sync_(addr, len) ((void)0)
+#endif
+
 #ifdef NAVHAL_HOST_FLASH_SIM
 /* The host power-fail test replaces the two primitives that change flash, so it
  * can stop the "power" at any program or erase and look at what is left. */
@@ -142,6 +162,14 @@ static void _flash_erase_sector_(uint8_t sector) {
   FLASH_CR &= ~FLASH_CR_SER;
   _flash_lock_();
   _flash_cache_flush_();
+  if (sector == (uint8_t)PRIMARY_FLASH_SECTOR)
+    _flash_dcache_sync_((uint32_t)FLASH_PRIMARY_STORAGE_START,
+                        (uint32_t)(FLASH_PRIMARY_STORAGE_END -
+                                   FLASH_PRIMARY_STORAGE_START));
+  else if (sector == (uint8_t)SECONDARY_FLASH_SECTOR)
+    _flash_dcache_sync_((uint32_t)FLASH_SECONDARY_STORAGE_START,
+                        (uint32_t)(FLASH_SECONDARY_STORAGE_END -
+                                   FLASH_SECONDARY_STORAGE_START));
 }
 #endif
 
@@ -185,6 +213,7 @@ static void _flash_program_half_word_(uint32_t addr, uint16_t data) {
   (void)_flash_wait_();
   FLASH_CR &= ~FLASH_CR_PG;
   _flash_lock_();
+  _flash_dcache_sync_(addr, 2u);
 }
 #endif
 

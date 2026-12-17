@@ -18,11 +18,27 @@
 #include "test_flash_raw.h"
 #include "navhal_port_flash.h"
 #include "navtest/navtest.h"
+#include "navtest/navtest_pil.h"
+#include "family/flash_reg.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+/* The F767 Renode platform (tools/renode/stm32f767zi.repl) does not model the
+ * internal flash controller: its register writes are swallowed (CR keeps STRT set
+ * after an erase) and the flash region reads as zeros, so a key/value store that
+ * has to erase a sector -- and checks that it did -- cannot work there. The F4
+ * Renode platform does model it. Skipped on the F767 PIL job only; on hardware
+ * and on the F4 PIL job the test runs. FLASH_ACR_DCEN exists on the F4 family
+ * header and not the F7 one (which has ARTEN instead). */
+#if defined(FLASH_ACR_DCEN)
+#define KV_SKIP_ON_UNMODELLED_FLASH() ((void)0)
+#else
+#define KV_SKIP_ON_UNMODELLED_FLASH() NAVTEST_SKIP_ON_PIL()
+#endif
+
 void test_flash_storage_integration(void) {
+  KV_SKIP_ON_UNMODELLED_FLASH();
   uint8_t data_in[] = {0xAA, 0xBB, 0xCC, 0xDD};
   uint8_t data_out[4] = {0};
   uint8_t size = 0;
@@ -65,6 +81,7 @@ void test_hal_flash_read_rejects_null_pointers(void) {
 }
 
 void test_hal_flash_delete_then_read_returns_error(void) {
+  KV_SKIP_ON_UNMODELLED_FLASH();
   uint8_t in[] = {0x11, 0x22};
   hal_flash_save(0x88, in, sizeof(in));
   TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK,

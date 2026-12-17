@@ -43,7 +43,15 @@
  * the next call into the store, so the first read or save after a cut may erase a
  * sector. This is checked on the host by cutting the power at every flash program
  * and erase of each operation (@c tests/host/test_flash_powerfail.c); it has not
- * been checked on a board. The on-flash format is unchanged: flash written by
+ * been checked on a board.
+ *
+ * Recovery runs at the start of EVERY operation, reads included, so the first
+ * read or save after a cut can erase up to two sectors and stall for that long.
+ * Do one store operation at start-up, with nothing armed, so it never happens in
+ * flight. The seal on an interrupted compaction is a length and a Fletcher-16
+ * checksum: an erase that was cut can leave cells that read as 1 now and as 0
+ * later, and what keeps such a copy from being trusted is that checksum, so the
+ * guarantee above rests on it and on nothing else. The on-flash format is unchanged: flash written by
  * earlier versions reads correctly, and flash written by this one is read
  * correctly by earlier versions except in the window after a cut that left two
  * valid records of one key, where they return the older.

@@ -30,7 +30,8 @@
  *  - 0x00-0x1F reserved;
  *  - 0x20-0x2F NavHAL. 0x21 is the bootloader's rollback floor (a 4-byte
  *    little-endian version, written only by stage-2); an application may read it
- *    and must not write it, because lowering it defeats rollback protection;
+ *    and must not write it, because lowering it defeats rollback protection.
+ *    ::hal_boot_rollback_floor (hal_boot.h) is the read-only way to look at it.
  *  - 0x30-0xFF the application.
  *
  * @par Power-fail behaviour

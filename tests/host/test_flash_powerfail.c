@@ -37,6 +37,7 @@
 #include "host_mmio.h"
 #include "navhal_port_flash.h"
 #include "family/flash_reg.h"
+#include "common/hal_boot.h"
 #include "navtest/navtest.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -509,6 +510,58 @@ void test_host_flash_pf_absent_and_corrupt_are_distinguishable(void) {
   TEST_ASSERT_EQUAL_UINT32(4u, (uint32_t)sz); /* corrupt: size > 0 */
 }
 
+/* ---- hal_boot_rollback_floor: the read-only view of key 0x21 ------------- */
+
+void test_host_boot_floor_absent_reads_as_zero(void) {
+  host_mmio_reset();
+  sim_boot();
+  uint32_t f = 0xDEADBEEFu;
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK, (uint32_t)hal_boot_rollback_floor(&f));
+  TEST_ASSERT_EQUAL_UINT32(0u, f);
+}
+
+void test_host_boot_floor_reads_what_stage2_wrote(void) {
+  host_mmio_reset();
+  sim_boot();
+  const uint8_t v[4] = {0x78, 0x56, 0x34, 0x12}; /* little-endian, as stage-2 writes */
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK,
+                           (uint32_t)hal_flash_save(HAL_BOOT_KV_KEY_ROLLBACK_FLOOR, v, 4));
+  uint32_t f = 0;
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK, (uint32_t)hal_boot_rollback_floor(&f));
+  TEST_ASSERT_EQUAL_UINT32(0x12345678u, f);
+}
+
+void test_host_boot_floor_wrong_length_or_bad_crc_is_an_error_and_zero(void) {
+  host_mmio_reset();
+  sim_boot();
+  const uint8_t three[3] = {1, 2, 3};
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK,
+                           (uint32_t)hal_flash_save(HAL_BOOT_KV_KEY_ROLLBACK_FLOOR, three, 3));
+  uint32_t f = 7;
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_IO, (uint32_t)hal_boot_rollback_floor(&f));
+  TEST_ASSERT_EQUAL_UINT32(0u, f);
+
+  /* A record of the right length whose value no longer matches its CRC. */
+  host_mmio_reset();
+  const uint8_t four[4] = {0x01, 0x00, 0x00, 0x00};
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK,
+                           (uint32_t)hal_flash_save(HAL_BOOT_KV_KEY_ROLLBACK_FLOOR, four, 4));
+  uint8_t *rec = (uint8_t *)(uintptr_t)FLASH_PRIMARY_STORAGE_START;
+  rec[6] = 0x00; /* clear a set bit of the first value byte: programming only clears */
+  f = 7;
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_IO, (uint32_t)hal_boot_rollback_floor(&f));
+  TEST_ASSERT_EQUAL_UINT32(0u, f);
+}
+
+void test_host_boot_floor_null_is_rejected(void) {
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_INVALID_ARG,
+                           (uint32_t)hal_boot_rollback_floor(NULL));
+}
+
+NAVTEST_CASE_DECL(test_host_boot_floor_absent_reads_as_zero);
+NAVTEST_CASE_DECL(test_host_boot_floor_reads_what_stage2_wrote);
+NAVTEST_CASE_DECL(test_host_boot_floor_wrong_length_or_bad_crc_is_an_error_and_zero);
+NAVTEST_CASE_DECL(test_host_boot_floor_null_is_rejected);
 NAVTEST_CASE_DECL(test_host_flash_pf_replacing_a_value_is_old_or_new);
 NAVTEST_CASE_DECL(test_host_flash_pf_replacing_an_odd_sized_value_is_old_or_new);
 NAVTEST_CASE_DECL(test_host_flash_pf_saving_a_new_key_is_absent_or_present);
@@ -520,6 +573,10 @@ NAVTEST_CASE_DECL(test_host_flash_pf_flash_written_by_the_old_code_still_reads);
 NAVTEST_CASE_DECL(test_host_flash_pf_absent_and_corrupt_are_distinguishable);
 
 static const navtest_case_t flash_pf_cases[] = {
+    NAVTEST_CASE(test_host_boot_floor_absent_reads_as_zero),
+    NAVTEST_CASE(test_host_boot_floor_reads_what_stage2_wrote),
+    NAVTEST_CASE(test_host_boot_floor_wrong_length_or_bad_crc_is_an_error_and_zero),
+    NAVTEST_CASE(test_host_boot_floor_null_is_rejected),
     NAVTEST_CASE(test_host_flash_pf_replacing_a_value_is_old_or_new),
     NAVTEST_CASE(test_host_flash_pf_replacing_an_odd_sized_value_is_old_or_new),
     NAVTEST_CASE(test_host_flash_pf_saving_a_new_key_is_absent_or_present),

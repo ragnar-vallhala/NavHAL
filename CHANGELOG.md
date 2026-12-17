@@ -4,8 +4,24 @@ Releases before 0.5.0 are described in their GitHub release notes.
 
 ## 0.5.1
 
-A fix for the key-value store (`hal_flash_*`), which the 0.5.0 notes listed as not
-power-fail safe. No API addition; `HAL_API_VERSION` stays 1.
+A security fix for stage-2 (read the first item), and a fix for the key-value store
+(`hal_flash_*`), which the 0.5.0 notes listed as not power-fail safe.
+`hal_boot_rollback_floor` is added; `HAL_API_VERSION` stays 1.
+
+### Security
+
+* **Stage-2 could have its stack overrun through the key-value store.** The
+  bootloader read the rollback floor (key `0x21`) with `hal_flash_read` into a
+  4-byte buffer, but that call has no capacity argument and copies the whole
+  stored value, up to 255 bytes. The store does not enforce who owns a key, so
+  anything able to write the store (an application, for one) could leave a long
+  value at `0x21` and overrun stage-2's stack at the next boot, **before any
+  signature is checked**. Not demonstrated as code execution, but treat it as a
+  way past secure boot. **Affected: the stage-2 of every 0.5.0 build** (earlier
+  loaders were not checked). **Fix: rebuild and reflash stage-2 from 0.5.1**; the
+  application-side reader, `hal_boot_rollback_floor`, is also added, with the same
+  fix. A bench or fleet unit running a 0.5.0 stage-2 stays exposed until stage-2 is
+  replaced, and stage-2 is replaced by a signed update through stage-1.
 
 ### Fixed
 

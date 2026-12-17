@@ -17,18 +17,63 @@
 
 #include "test_flash_raw.h"
 #include "navhal_port_flash.h"
+#include "family/flash_reg.h" /* DIAG-KV */
 #include "navtest/navtest.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+/* DIAG-KV: temporary, remove before merge. */
+static void diag_hex(uint32_t v) {
+  static const char d[] = "0123456789abcdef";
+  char o[9];
+  for (int i = 0; i < 8; i++)
+    o[i] = d[(v >> (28 - 4 * i)) & 0xF];
+  o[8] = 0;
+  navtest_write(o);
+}
+static void diag_sector(const char *name, uint32_t a, uint32_t size) {
+  uint32_t nonblank = 0, first = 0xFFFFFFFFu;
+  for (uint32_t i = 0; i < size; i++)
+    if (*(volatile uint8_t *)(a + i) != 0xFF) {
+      nonblank++;
+      if (first == 0xFFFFFFFFu)
+        first = i;
+    }
+  navtest_write("[kvdiag ");
+  navtest_write(name);
+  navtest_write(" nonblank=0x");
+  diag_hex(nonblank);
+  navtest_write(" first=0x");
+  diag_hex(first);
+  navtest_write(" w0..3=");
+  for (int i = 0; i < 4; i++) {
+    diag_hex(*(volatile uint32_t *)(a + 4u * (uint32_t)i));
+    navtest_write(" ");
+  }
+  navtest_write("]\r\n");
+}
+
 void test_flash_storage_integration(void) {
+  diag_sector("p", (uint32_t)FLASH_PRIMARY_STORAGE_START,
+              (uint32_t)(FLASH_PRIMARY_STORAGE_END - FLASH_PRIMARY_STORAGE_START));
+  diag_sector("s", (uint32_t)FLASH_SECONDARY_STORAGE_START,
+              (uint32_t)(FLASH_SECONDARY_STORAGE_END - FLASH_SECONDARY_STORAGE_START));
   uint8_t data_in[] = {0xAA, 0xBB, 0xCC, 0xDD};
   uint8_t data_out[4] = {0};
   uint8_t size = 0;
 
   // This test uses the actual high-level API which uses Sectors 6/7
   hal_status_t status = hal_flash_save(0x77, data_in, 4);
+  navtest_write("[kvdiag save status=0x");
+  diag_hex((uint32_t)status);
+  navtest_write(" needs_compaction=");
+  navtest_write(hal_flash_needs_compaction() ? "yes" : "no");
+  navtest_write("]\r\n");
+  diag_sector("p2", (uint32_t)FLASH_PRIMARY_STORAGE_START,
+              (uint32_t)(FLASH_PRIMARY_STORAGE_END - FLASH_PRIMARY_STORAGE_START));
+  diag_sector("s2", (uint32_t)FLASH_SECONDARY_STORAGE_START,
+              (uint32_t)(FLASH_SECONDARY_STORAGE_END - FLASH_SECONDARY_STORAGE_START));
   TEST_ASSERT_TRUE(status == HAL_OK);
 
   status = hal_flash_read(0x77, data_out, &size);

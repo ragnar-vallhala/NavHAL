@@ -31,12 +31,21 @@
  * then the length bound, then the hash, then the signature. Hashing before the
  * length is checked is how a verifier gets walked off the end of flash into
  * bytes an attacker chose. */
-bool boot_image_is_good(uint32_t base, uint32_t max_body) {
+#if HAL_BOOTMAP_BOARD_ID == 0u
+#error "a loader image needs a board id: select a board in Kconfig with an id in hal_bootmap.h"
+#endif
+
+bool boot_image_is_good(uint32_t base, uint32_t max_body, uint16_t type) {
   const hal_boot_image_header_t *h = (const hal_boot_image_header_t *)base;
 
   if (h->magic != (uint32_t)HAL_BOOTMAP_IMAGE_MAGIC)
     return false;
   if (h->length == 0u || h->length > max_body)
+    return false;
+  /* What the image is, and for which board. Inside the signature, so neither can
+   * be edited to make an image fit; checked before the hash because a mismatch is
+   * the cheap rejection and needs no 371 ms. */
+  if (h->image_type != type || h->board_id != (uint16_t)HAL_BOOTMAP_BOARD_ID)
     return false;
 
   /* The digest covers the header's first 12 bytes and then the body, which are

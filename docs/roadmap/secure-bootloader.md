@@ -157,7 +157,7 @@ Signing, and flashing a complete chain:
 cmake -S tools/sign -B build-sign && cmake --build build-sign
 ./build-sign/navhal_sign --genkey --key k.sec --pub k.pub   # once, then keep k.sec safe
 arm-none-eabi-objcopy -O binary build-stage2/boot/stage2/stage2 s2.bin
-./build-sign/navhal_sign --partition stage2 --key k.sec --version 3 --in s2.bin --out s2.img
+./build-sign/navhal_sign --partition stage2 --board nucleo_f401re --key k.sec --version 3 --in s2.bin --out s2.img
 # stage1 goes in raw at 0x08000000; the signed images carry their own header
 ```
 
@@ -175,12 +175,15 @@ openocd -f interface/stlink.cfg -c "adapter usb location 3-1" \
 Stage-2 and the app share one header; the signature covers it.
 
 ```
-+0x00  magic    u32
-+0x04  version  u32      monotonic, checked against the KV rollback floor
-+0x08  length   u32      body bytes following the header
-+0x0C  sha256   u8[32]   over header[0..0x0C) || body
-+0x2C  sig      u8[64]   Ed25519 over sha256
-+0x200 body              vector table starts here
++0x00  magic       u32      0x3249484E ("NHI2")
++0x04  version     u32      monotonic, checked against the KV rollback floor
++0x08  length      u32      body bytes following the header
++0x0C  image_type  u16      1 stage-2, 2 app
++0x0E  board_id    u16      from hal_bootmap.h; never 0
++0x10  sha256      u8[32]   over header[0..0x10) || body
++0x30  sig         u8[64]   Ed25519 over sha256
++0x70  pad         0xFF to 0x200
++0x200 body                 vector table starts here
 ```
 
 The header pads to `0x200` because the body begins with the vector table and

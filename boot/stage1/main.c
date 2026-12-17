@@ -81,6 +81,12 @@ static void say_u32(uint32_t v) {
  * point. VTOR has to move before the jump or the new image's interrupts would
  * vector into this one's table, which is write-protected and will not contain
  * its handlers. */
+/* One verifier for both the boot path and the update server, bound to the image
+ * type this stage guards. */
+static bool stage2_is_good(uint32_t base, uint32_t max_body) {
+  return boot_image_is_good(base, max_body, HAL_BOOTMAP_TYPE_STAGE2);
+}
+
 static void jump_to(uint32_t payload_base) {
   const uint32_t *vt = (const uint32_t *)payload_base;
   uint32_t sp = vt[0];
@@ -195,12 +201,12 @@ static void recovery(const char *why) {
       .max_body = HAL_BOOTMAP_STAGE2_USABLE,
       .sectors = stage2_sectors,
       .sector_count = (uint8_t)(sizeof stage2_sectors / sizeof stage2_sectors[0]),
-      .verify = boot_image_is_good,
+      .verify = stage2_is_good,
       .version = boot_image_version,
       .floor_get = NULL,
       .key_fp = boot_pubkey_fingerprint,
       .stage = 1u,
-      .board_id = 0u,
+      .board_id = HAL_BOOTMAP_BOARD_ID,
       .loader_version = NAVHAL_VERSION,
   };
 
@@ -256,7 +262,7 @@ int main(void) {
   if (hal_boot_get_attempts() >= HAL_BOOT_MAX_ATTEMPTS)
     recovery("crashloop");
 
-  if (!boot_image_is_good(HAL_BOOTMAP_STAGE2_BASE, HAL_BOOTMAP_STAGE2_USABLE))
+  if (!stage2_is_good(HAL_BOOTMAP_STAGE2_BASE, HAL_BOOTMAP_STAGE2_USABLE))
     recovery("stage-2 did not verify");
 
   /* Counted before the jump, not after: an image that faults immediately would

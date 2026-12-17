@@ -51,7 +51,8 @@
    "version": 3,
    "body_length": 1024,
    "digest": "2af45dcd01d56a06536b0aab9f61ac278620202a95c3e14a92eec6dca622c294",
-   "signature": "f70ec98de41fdc9a416081ad0734a194921432006e860fb628fa0e9d6cc7b90d6f94f1dded41e8849f2d1550b30dcce2a3fb422ad109dde92653c8882c43f10a"
+   "signature": "f70ec98de41fdc9a416081ad0734a194921432006e860fb628fa0e9d6cc7b90d6f94f1dded41e8849f2d1550b30dcce2a3fb422ad109dde92653c8882c43f10a",
+   "verdict": "valid"
   },
   {
    "file": "app_navixsm_v7.img",
@@ -62,7 +63,8 @@
    "version": 7,
    "body_length": 1500,
    "digest": "b8402d36d835d088e62612ee25c22a5856bd7242c28831cf4e6b0484d63ce20e",
-   "signature": "19e62a62a75edb5de7ed48fdd19af4bd5cf190cac0028122b671d3dc2f003b680f8003ff17fe8949208917d900448baa1683f3afedbc61ff3d0aaa5315a9b40a"
+   "signature": "19e62a62a75edb5de7ed48fdd19af4bd5cf190cac0028122b671d3dc2f003b680f8003ff17fe8949208917d900448baa1683f3afedbc61ff3d0aaa5315a9b40a",
+   "verdict": "valid"
   },
   {
    "file": "app_nucleo_v7.img",
@@ -73,7 +75,21 @@
    "version": 7,
    "body_length": 1500,
    "digest": "211f7f27402c12f5d4d44a6b1ff1b25aa736d7fde7076ca3a41d3fe5b92322f0",
-   "signature": "95a6e3ee2ca3cbd052adcc565e201265c8700fbed766f0d3830b47f07ea51be3bde7ee61881d01185d729ca83b72aa42d89fecbe857bcf7844cea6b013f57105"
+   "signature": "95a6e3ee2ca3cbd052adcc565e201265c8700fbed766f0d3830b47f07ea51be3bde7ee61881d01185d729ca83b72aa42d89fecbe857bcf7844cea6b013f57105",
+   "verdict": "valid"
+  },
+  {
+   "file": "stage2_withkey_navixsm_v3.img",
+   "partition": "stage2",
+   "board": "navixsm_f401re",
+   "board_id": 2,
+   "image_type": 1,
+   "version": 3,
+   "body_length": 1532,
+   "digest": "3be56db6afb607c6a1daa3feb936d88961376ba621478f12baba9cfbba489797",
+   "signature": "16ac0e96879e7c14498121609e732bab902ae2f22c94b647a7fcfa9563de48192aac4ee504487e86a4dd0fcb5a4d0aa32aa73b41b005d51b6f1484b35f597e00",
+   "verdict": "valid",
+   "note": "A stage-2 image whose body contains the test public key exactly once, as a real stage-2 does; tools/provision.py checks for that."
   }
  ]
 }

@@ -194,6 +194,13 @@ class Images(unittest.TestCase):
             self.assertEqual(h.board_id, im["board_id"])
             self.assertEqual(h.length, im["body_length"])
 
+    def test_every_listed_image_is_valid_and_every_fixture_is_listed(self):
+        listed = {im["file"] for im in VEC["images"]}
+        on_disk = {n for n in os.listdir(VEC_DIR) if n.endswith(".img")}
+        self.assertEqual(listed, on_disk)
+        for im in VEC["images"]:
+            self.assertEqual(im["verdict"], "valid", im["file"])
+
     def test_signatures_verify_against_the_public_key(self):
         for im in VEC["images"]:
             h = nb.parse_header(image(im["file"]))

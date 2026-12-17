@@ -138,6 +138,7 @@ add_executable(tests_host_drivers
   # functions plus its ops table, so all public hal_* symbols come from here.
   ${NAVHAL_ROOT}/src/common/hal_gpio.c
   ${NAVHAL_ROOT}/src/common/hal_flash.c
+  ${NAVHAL_ROOT}/src/common/hal_boot_floor.c
   ${NAVHAL_ROOT}/src/common/hal_clock.c
   ${NAVHAL_ROOT}/src/common/hal_uart.c
   ${NAVHAL_ROOT}/src/common/hal_i2c.c

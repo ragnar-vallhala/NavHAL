@@ -69,8 +69,10 @@ static void say_u32(uint32_t v) {
  * nothing to roll back to, and refusing to boot because a record is missing would
  * turn a fresh unit into a brick. */
 static uint32_t floor_get(void) {
-  uint8_t buf[4] = {0};
-  uint8_t size = sizeof buf;
+  /* 255: hal_flash_read has no capacity argument and copies the whole stored
+   * value, so a longer value at this key must not overrun the buffer. */
+  uint8_t buf[255] = {0};
+  uint8_t size = 0;
   if (hal_flash_read(KV_KEY_ROLLBACK_FLOOR, buf, &size) != HAL_OK || size != 4u)
     return 0u;
   return (uint32_t)buf[0] | ((uint32_t)buf[1] << 8) | ((uint32_t)buf[2] << 16) |

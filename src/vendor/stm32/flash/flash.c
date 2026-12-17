@@ -46,7 +46,13 @@
 
 /* ---- Internal low-level flash primitives -------------------------------- */
 
-/* A backstop, not a timeout: the point is that a flash controller which never
+/* Sized for the fastest core: one pass of the loop below is a few cycles, and a
+ * 256 KiB sector on the F7 (216 MHz) takes up to ~2.6 s to erase, which is more
+ * than 40 M passes -- the first budget here gave up in the middle of an erase, the
+ * controller was then locked and written to while still busy, and the sector was
+ * left half-erased. 400 M is ~10 s at 216 MHz, still a backstop.
+ *
+ * A backstop, not a timeout: the point is that a flash controller which never
  * clears BSY cannot hang the caller forever. A 128 KiB sector erase can approach
  * 2 s on this part, so the cap is deliberately far beyond any real operation --
  * tripping it means the peripheral is wedged, which is a different failure from
@@ -63,7 +69,7 @@
  * this build has no watchdog running to feed, which is not this function's
  * problem. See hal_flash_raw_program for the case the driver cannot see.
  */
-#define FLASH_BSY_SPINS 40000000UL
+#define FLASH_BSY_SPINS 400000000UL
 
 static hal_status_t _flash_wait_(void) {
   uint32_t spins = FLASH_BSY_SPINS;
@@ -402,6 +408,16 @@ static uint16_t _flash_fletcher16_(uint32_t addr, uint32_t len) {
   return (uint16_t)((b << 8) | a);
 }
 
+/* Erase a KV sector and look: an erase that did not take (a controller that
+ * timed out, a write-protected sector) must be an error, not a copy onto
+ * un-erased flash. */
+static bool _flash_erase_checked_(uint8_t sector) {
+  _flash_erase_sector_(sector);
+  if (sector == (uint8_t)PRIMARY_FLASH_SECTOR)
+    return _blank_(KV_P_START, KV_P_END - KV_P_START);
+  return _blank_(KV_S_START, KV_S_END - KV_S_START);
+}
+
 /* The sealed length of the copy in the secondary sector, or -1 if it has no
  * valid marker (never written, torn, or the sector was being erased). */
 static int32_t _flash_sealed_len_(void) {
@@ -424,7 +440,11 @@ static int32_t _flash_sealed_len_(void) {
  * back, erase the copy. Safe to run again from the top at any point, because the
  * copy is untouched until the very last step. */
 static void _flash_finish_compaction_(uint32_t len) {
-  _flash_erase_sector_(PRIMARY_FLASH_SECTOR);
+  /* If the primary did not erase, stop with the sealed copy intact: copying onto
+   * un-erased flash would corrupt it, and erasing the copy would lose the data.
+   * The next operation tries again from here. */
+  if (!_flash_erase_checked_(PRIMARY_FLASH_SECTOR))
+    return;
   _flash_copy_(KV_P_START, KV_S_START, len);
   _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
 }
@@ -444,7 +464,8 @@ static void _flash_recover_(void) {
 
 static hal_status_t _flash_compact_storage_(void) {
   /* Start from a sector known to be blank: the last erase may have been cut. */
-  _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
+  if (!_flash_erase_checked_(SECONDARY_FLASH_SECTOR))
+    return HAL_ERR_IO;
   uint32_t dst = KV_S_START;
   uint32_t end = _chain_end_(KV_P_START, KV_P_END);
   for (uint32_t p = KV_P_START; p < end; p += _rec_span_(_rec_at_(p))) {

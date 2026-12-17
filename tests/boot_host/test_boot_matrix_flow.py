@@ -210,6 +210,20 @@ class FlashCommand(unittest.TestCase):
         (argv,) = self.run_flash("Flash written and verified! jolly good!")
         self.assertEqual(argv, "st-flash --connect-under-reset write /x.img 0x08020000")
 
+    def test_kv_erase_with_a_flash_command_writes_ff_and_opens_no_openocd(self):
+        calls = []
+        orig, saved = bm.subprocess.run, bm.FLASH_CMD
+        bm.subprocess.run = lambda argv, **k: (calls.append(argv) or
+            argparse.Namespace(stdout="verified", stderr="", returncode=0))
+        bm.FLASH_CMD = "st-flash write {path} {addr}"
+        try:
+            bm.erase_kv("1-1")
+        finally:
+            bm.subprocess.run, bm.FLASH_CMD = orig, saved
+        (argv,) = calls
+        self.assertTrue(argv.endswith(" 0x08008000"), argv)
+        self.assertNotIn("openocd", argv)
+
     def test_unverified_output_or_nonzero_exit_fails(self):
         with self.assertRaises(RuntimeError):
             self.run_flash("Flash loader write error")

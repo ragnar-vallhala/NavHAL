@@ -90,6 +90,18 @@ def erase_kv(loc):
     shipped unit that never happens; on a bench that shares a board with the test
     suite it happens on every run.
     """
+    if FLASH_CMD:
+        # With an external flasher, do not open an openocd session at all: a session
+        # that halts the core and detaches has been seen, on a probe with no NRST, to
+        # make the next reset land in the ST ROM bootloader. Writing 0xFF over
+        # sectors 2-3 (0x08008000, 2 x 16 KiB) erases them and nothing else.
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            blank = os.path.join(d, "kv_blank.bin")
+            with open(blank, "wb") as f:
+                f.write(b"\xff" * 0x8000)
+            flash(loc, blank, "0x08008000")
+        return
     # `reset halt` is a reset, and on a probe with no NRST the reset can land in the
     # ST ROM bootloader; the other modes just halt, which is all this needs.
     ocd(loc, ["reset halt" if RESET_MODE == "openocd" and not RESET_CMD else "halt",

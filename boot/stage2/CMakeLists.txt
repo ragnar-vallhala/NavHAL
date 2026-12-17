@@ -2,7 +2,7 @@
 #
 # The output needs signing before a board will run it:
 #   arm-none-eabi-objcopy -O binary build-stage2/boot/stage2/stage2 body.bin
-#   ./build-sign/navhal_sign --partition stage2 --key k.sec --version 1 \
+#   ./build-sign/navhal_sign --partition stage2 --board nucleo_f401re --key k.sec --version 1 \
 #        --in body.bin --out stage2.img
 #   # flash stage2.img at 0x08010000 -- the header goes first
 include(${CMAKE_CURRENT_SOURCE_DIR}/../common/pubkey.cmake)

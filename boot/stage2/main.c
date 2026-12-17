@@ -86,6 +86,12 @@ static bool floor_set(uint32_t version) {
   return hal_flash_save(KV_KEY_ROLLBACK_FLOOR, buf, sizeof buf) == HAL_OK;
 }
 
+/* One verifier for both the boot path and the update server, bound to the image
+ * type this stage guards. */
+static bool app_is_good(uint32_t base, uint32_t max_body) {
+  return boot_image_is_good(base, max_body, HAL_BOOTMAP_TYPE_APP);
+}
+
 static void jump_to(uint32_t payload_base) {
   const uint32_t *vt = (const uint32_t *)payload_base;
   uint32_t sp = vt[0];
@@ -156,12 +162,12 @@ static const updater_target_t app_target = {
     .max_body = HAL_BOOTMAP_APP_USABLE,
     .sectors = app_sectors,
     .sector_count = (uint8_t)(sizeof app_sectors / sizeof app_sectors[0]),
-    .verify = boot_image_is_good,
+    .verify = app_is_good,
     .version = boot_image_version,
     .floor_get = floor_get,
     .key_fp = boot_pubkey_fingerprint,
     .stage = 2u,
-    .board_id = 0u,
+    .board_id = HAL_BOOTMAP_BOARD_ID,
     .loader_version = NAVHAL_VERSION,
 };
 
@@ -224,7 +230,7 @@ int main(void) {
     update_mode("requested");
   }
 
-  if (!boot_image_is_good(HAL_BOOTMAP_APP_BASE, HAL_BOOTMAP_APP_USABLE))
+  if (!app_is_good(HAL_BOOTMAP_APP_BASE, HAL_BOOTMAP_APP_USABLE))
     update_mode("app did not verify");
 
   const hal_boot_image_header_t *h =

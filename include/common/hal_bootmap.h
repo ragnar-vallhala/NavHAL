@@ -109,21 +109,50 @@ _Static_assert(HAL_BOOTMAP_HEADER_SIZE % 512UL == 0UL,
  */
 
 /**
- * @brief Image header magic, "NHIM" in a little-endian hex dump.
+ * @brief Image header magic, "NHI2" in a little-endian hex dump.
+ *
+ * The 2 is the header version. Version 1 ("NHIM") had no image type or board id
+ * and a 12-byte signed prefix; a verifier built for this layout fails closed on
+ * it, because the magic does not match.
  *
  * Deliberately not ::HAL_BOOT_MAGIC. That one marks the boot block in .noinit
  * RAM, and its "uninitialised SRAM could hold this by chance" reasoning is about
  * a different structure in a different memory. Sharing one value would make a
  * stray RAM pattern look like a valid image header and vice versa.
  */
-#define HAL_BOOTMAP_IMAGE_MAGIC 0x4D49484EUL
+#define HAL_BOOTMAP_IMAGE_MAGIC 0x3249484EUL
+
+/** @brief What an image is for, so a stage-2 image cannot be written to the app
+ *  partition or the other way round and still verify. */
+#define HAL_BOOTMAP_TYPE_STAGE2 1u
+#define HAL_BOOTMAP_TYPE_APP    2u
+
+/**
+ * @brief Board ids, allocated here and nowhere else.
+ *
+ * An image signed for one board does not verify on another even though both
+ * parts are the same STM32F401RE and the same key signed both. 0 is reserved for
+ * "not set" and never appears in a signed header.
+ */
+#define HAL_BOOTMAP_BOARD_NUCLEO_F401RE   1u
+#define HAL_BOOTMAP_BOARD_NAVIXSM_F401RE  2u
+
+/** @brief This build's board id, from the board Kconfig selects; 0 if none. */
+#if defined(NAVHAL_CONFIG_BOARD_NAVIXSM_F401RE) && NAVHAL_CONFIG_BOARD_NAVIXSM_F401RE
+#define HAL_BOOTMAP_BOARD_ID HAL_BOOTMAP_BOARD_NAVIXSM_F401RE
+#elif defined(NAVHAL_CONFIG_BOARD_NUCLEO_F401RE) && NAVHAL_CONFIG_BOARD_NUCLEO_F401RE
+#define HAL_BOOTMAP_BOARD_ID HAL_BOOTMAP_BOARD_NUCLEO_F401RE
+#else
+#define HAL_BOOTMAP_BOARD_ID 0u
+#endif
 
 /**
  * @brief The signed image header, as it sits in flash.
  *
- * @c digest covers @c magic, @c version and @c length followed by the body --
- * the first 12 bytes of this structure, not all of it, because the signature
- * and the padding cannot be inside what they protect.
+ * @c digest covers @c magic, @c version, @c length, @c image_type and
+ * @c board_id followed by the body -- the first 16 bytes of this structure, not
+ * all of it, because the signature and the padding cannot be inside what they
+ * protect.
  */
 typedef struct {
   uint32_t magic;    /**< ::HAL_BOOTMAP_IMAGE_MAGIC. */
@@ -132,20 +161,29 @@ typedef struct {
                           partition maximum BEFORE it bounds the hash: an
                           unvalidated length is how a verifier gets walked off
                           the end of flash into bytes an attacker chose. */
-  uint8_t digest[32]; /**< SHA-256 over the 12 bytes above, then the body. */
+  uint16_t image_type; /**< ::HAL_BOOTMAP_TYPE_STAGE2 or ::HAL_BOOTMAP_TYPE_APP. */
+  uint16_t board_id;   /**< A HAL_BOOTMAP_BOARD_* value; never 0. */
+  uint8_t digest[32]; /**< SHA-256 over the 16 bytes above, then the body. */
   uint8_t sig[64];    /**< Ed25519 over @c digest. */
-  uint8_t pad[HAL_BOOTMAP_HEADER_SIZE - 12u - 32u - 64u];
+  uint8_t pad[HAL_BOOTMAP_HEADER_SIZE - 16u - 32u - 64u];
 } hal_boot_image_header_t;
 
 /** @brief Bytes of this header the digest covers, before the body. */
-#define HAL_BOOTMAP_SIGNED_PREFIX 12u
+#define HAL_BOOTMAP_SIGNED_PREFIX 16u
 
 _Static_assert(sizeof(hal_boot_image_header_t) == HAL_BOOTMAP_HEADER_SIZE,
                "the image header must fill the space before the payload");
-_Static_assert(offsetof(hal_boot_image_header_t, digest) == 0x0C,
-               "digest must sit at +0x0C, where the format says");
-_Static_assert(offsetof(hal_boot_image_header_t, sig) == 0x2C,
-               "signature must sit at +0x2C, where the format says");
+_Static_assert(offsetof(hal_boot_image_header_t, image_type) == 0x0C,
+               "image type must sit at +0x0C, where the format says");
+_Static_assert(offsetof(hal_boot_image_header_t, board_id) == 0x0E,
+               "board id must sit at +0x0E, where the format says");
+_Static_assert(offsetof(hal_boot_image_header_t, digest) == 0x10,
+               "digest must sit at +0x10, where the format says");
+_Static_assert(offsetof(hal_boot_image_header_t, sig) == 0x30,
+               "signature must sit at +0x30, where the format says");
+_Static_assert(offsetof(hal_boot_image_header_t, digest) ==
+                   HAL_BOOTMAP_SIGNED_PREFIX,
+               "the signed prefix must end where the digest begins");
 
 #endif /* NAVHAL_CONFIG_FAMILY_STM32F4 */
 

@@ -553,6 +553,22 @@ void test_host_boot_floor_wrong_length_or_bad_crc_is_an_error_and_zero(void) {
   TEST_ASSERT_EQUAL_UINT32(0u, f);
 }
 
+/* A value longer than a floor, stored at the floor's key (the store does not stop
+ * it): hal_flash_read copies all of it, so the accessor's buffer has to hold the
+ * longest value. Run under ASan, an undersized buffer is a stack-buffer-overflow. */
+void test_host_boot_floor_a_200_byte_value_is_an_error_not_an_overflow(void) {
+  host_mmio_reset();
+  sim_boot();
+  uint8_t big[200];
+  for (unsigned i = 0; i < sizeof big; i++)
+    big[i] = (uint8_t)(0xA0u + i);
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK,
+                           (uint32_t)hal_flash_save(HAL_BOOT_KV_KEY_ROLLBACK_FLOOR, big, 200));
+  uint32_t f = 7;
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_IO, (uint32_t)hal_boot_rollback_floor(&f));
+  TEST_ASSERT_EQUAL_UINT32(0u, f);
+}
+
 void test_host_boot_floor_null_is_rejected(void) {
   TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_ERR_INVALID_ARG,
                            (uint32_t)hal_boot_rollback_floor(NULL));
@@ -561,6 +577,7 @@ void test_host_boot_floor_null_is_rejected(void) {
 NAVTEST_CASE_DECL(test_host_boot_floor_absent_reads_as_zero);
 NAVTEST_CASE_DECL(test_host_boot_floor_reads_what_stage2_wrote);
 NAVTEST_CASE_DECL(test_host_boot_floor_wrong_length_or_bad_crc_is_an_error_and_zero);
+NAVTEST_CASE_DECL(test_host_boot_floor_a_200_byte_value_is_an_error_not_an_overflow);
 NAVTEST_CASE_DECL(test_host_boot_floor_null_is_rejected);
 NAVTEST_CASE_DECL(test_host_flash_pf_replacing_a_value_is_old_or_new);
 NAVTEST_CASE_DECL(test_host_flash_pf_replacing_an_odd_sized_value_is_old_or_new);
@@ -576,6 +593,7 @@ static const navtest_case_t flash_pf_cases[] = {
     NAVTEST_CASE(test_host_boot_floor_absent_reads_as_zero),
     NAVTEST_CASE(test_host_boot_floor_reads_what_stage2_wrote),
     NAVTEST_CASE(test_host_boot_floor_wrong_length_or_bad_crc_is_an_error_and_zero),
+    NAVTEST_CASE(test_host_boot_floor_a_200_byte_value_is_an_error_not_an_overflow),
     NAVTEST_CASE(test_host_boot_floor_null_is_rejected),
     NAVTEST_CASE(test_host_flash_pf_replacing_a_value_is_old_or_new),
     NAVTEST_CASE(test_host_flash_pf_replacing_an_odd_sized_value_is_old_or_new),

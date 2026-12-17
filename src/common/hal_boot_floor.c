@@ -33,7 +33,10 @@ hal_status_t hal_boot_rollback_floor(uint32_t *floor) {
     return HAL_ERR_INVALID_ARG;
   *floor = 0u;
 
-  uint8_t buf[8] = {0};
+  /* hal_flash_read has no capacity argument: it copies the whole stored value, up
+   * to 255 bytes. Anything that wrote a longer value at this key (the store does
+   * not enforce ownership) must not run off the end of a short buffer. */
+  uint8_t buf[255] = {0};
   uint8_t size = 0;
   if (hal_flash_read(HAL_BOOT_KV_KEY_ROLLBACK_FLOOR, buf, &size) != HAL_OK) {
     /* The store's contract: size 0 is "no such key", size > 0 a bad record. */

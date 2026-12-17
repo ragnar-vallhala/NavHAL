@@ -191,5 +191,30 @@ class OpenocdCommands(unittest.TestCase):
         self.assertIn("halt", c)
         self.assertNotIn("reset halt", c)
 
+
+@unittest.skipIf(serial is None, "pyserial not installed")
+class FlashCommand(unittest.TestCase):
+    def run_flash(self, out, rc=0):
+        calls = []
+        orig, saved = bm.subprocess.run, bm.FLASH_CMD
+        bm.subprocess.run = lambda argv, **k: (calls.append(argv) or
+            argparse.Namespace(stdout=out, stderr="", returncode=rc))
+        bm.FLASH_CMD = "st-flash --connect-under-reset write {path} {addr}"
+        try:
+            bm.flash("1-1", "/x.img", "0x08020000")
+        finally:
+            bm.subprocess.run, bm.FLASH_CMD = orig, saved
+        return calls
+
+    def test_template_is_filled_and_openocd_not_used(self):
+        (argv,) = self.run_flash("Flash written and verified! jolly good!")
+        self.assertEqual(argv, "st-flash --connect-under-reset write /x.img 0x08020000")
+
+    def test_unverified_output_or_nonzero_exit_fails(self):
+        with self.assertRaises(RuntimeError):
+            self.run_flash("Flash loader write error")
+        with self.assertRaises(RuntimeError):
+            self.run_flash("verified", rc=1)
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,7 @@ extern const navtest_suite_t test_i2c_driver_suite;
 extern const navtest_suite_t test_spi_driver_suite;
 extern const navtest_suite_t test_clock_driver_suite;
 extern const navtest_suite_t test_flash_driver_suite;
+extern const navtest_suite_t test_flash_powerfail_suite;
 extern const navtest_suite_t test_mpu_suite;
 extern const navtest_suite_t test_adc_driver_suite;
 
@@ -39,6 +40,7 @@ static const navtest_suite_t *const driver_suites[] = {
     &test_gpio_driver_suite,  &test_uart_driver_suite,
     &test_i2c_driver_suite,   &test_spi_driver_suite,
     &test_clock_driver_suite, &test_flash_driver_suite,
+    &test_flash_powerfail_suite,
     &test_mpu_suite,        &test_adc_driver_suite,
 };
 

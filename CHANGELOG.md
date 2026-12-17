@@ -2,6 +2,76 @@
 
 Releases before 0.5.0 are described in their GitHub release notes.
 
+## 0.5.1
+
+A security fix for stage-2 (read the first item), and a fix for the key-value store
+(`hal_flash_*`), which the 0.5.0 notes listed as not power-fail safe.
+`hal_boot_rollback_floor` is added; `HAL_API_VERSION` stays 1.
+
+### Security
+
+* **Stage-2 could have its stack overrun through the key-value store.** The
+  bootloader read the rollback floor (key `0x21`) with `hal_flash_read` into a
+  4-byte buffer, but that call has no capacity argument and copies the whole
+  stored value, up to 255 bytes. The store does not enforce who owns a key, so
+  anything able to write the store (an application, for one) could leave a long
+  value at `0x21` and overrun stage-2's stack at the next boot, **before any
+  signature is checked**. Not demonstrated as code execution, but treat it as a
+  way past secure boot. **Affected: the stage-2 of every 0.5.0 build** (earlier
+  loaders were not checked). **Fix: rebuild and reflash stage-2 from 0.5.1**; the
+  application-side reader, `hal_boot_rollback_floor`, is also added, with the same
+  fix. A bench or fleet unit running a 0.5.0 stage-2 stays exposed until stage-2 is
+  replaced, and stage-2 is replaced by a signed update through stage-1.
+
+### Fixed
+
+* **The store survives a power cut at any step.** A save, a delete and a
+  compaction are ordered so that a cut leaves every key either at the value it had
+  or at the value being written, and no other key lost or changed. A record is
+  written without being valid and becomes valid in its last step; the record it
+  replaces is deleted only afterwards, and a lookup takes the newest of two;
+  compaction seals its copy (length and Fletcher-16 checksum) before it erases the
+  original, and the next call into the store finishes or discards an interrupted
+  one. **The on-flash format is unchanged**: flash written by earlier versions
+  reads correctly; flash written by this one reads correctly with earlier versions
+  except in the window after a cut that left two valid records of one key, where
+  they return the older.
+* **A 255-byte value always read back corrupt** (this predates 0.5.0): the padding
+  to an even length wrapped to zero in a `uint8_t` and nothing was written.
+* **A copy larger than 64 KiB** could not be recovered after a cut (its sealed
+  length was 16 bits).
+* **The flash controller is no longer written while it is busy.** A wait that
+  timed out was ignored, and the code then cleared the erase bit and locked the
+  controller mid-erase. Erase and program now stop without touching `FLASH_CR` and
+  report a timeout. The busy budget was also too short for a 256 KiB sector on the
+  STM32F7 at 216 MHz (up to ~2.6 s), and is now ten times longer.
+* **Cortex-M7:** each program and erase drops the L1 data-cache lines it changes,
+  so the store reads back what it wrote when the D-cache is on.
+
+### Changed
+
+* `hal_flash_erase()` now returns the controller's fault (`HAL_ERR_TIMEOUT`)
+  instead of always `HAL_OK`.
+* `hal_flash_read()` documents that `HAL_ERR` with `*size == 0` means the key is
+  absent and `HAL_ERR` with `*size > 0` means a record was found and its CRC
+  failed. The key ranges are documented in `hal_flash.h`: 0x00-0x1F reserved,
+  0x20-0x2F NavHAL (0x21 is the bootloader's rollback floor), 0x30-0xFF the
+  application.
+* Recovery of an interrupted compaction runs at the start of every store
+  operation, reads included, so the first read or save after a power cut can erase
+  up to two sectors and stall for that long. Do one store operation at start-up,
+  with nothing armed.
+
+### Known limits
+
+* **This has not run on real silicon.** The evidence is a host test that cuts the
+  power at every flash program and erase of each operation (three ways each, plus
+  an interrupted-erase case and a second cut inside the recovery) and the STM32F4
+  Renode job. It has run on neither a real STM32F4 nor a real STM32F7.
+* The STM32F767 Renode platform does not model the flash controller, so the two
+  store tests skip on that job (`tools/renode/stm32f767zi.repl` says so).
+* The bootloader-chain limits listed under 0.5.0 still stand.
+
 ## 0.5.0
 
 The signed-bootloader work, from the design note in

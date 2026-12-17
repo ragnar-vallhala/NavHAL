@@ -40,4 +40,20 @@
  */
 bool boot_image_is_good(uint32_t base, uint32_t max_body);
 
+/**
+ * @brief Version field of the image header at @p base.
+ *
+ * Reads the header without judging it: call it only after
+ * ::boot_image_is_good has accepted the image.
+ */
+uint32_t boot_image_version(uint32_t base);
+
+/**
+ * @brief First 8 bytes of SHA-256 of the public key this unit trusts.
+ *
+ * A fingerprint, not the key: it lets a host see which key an image must be
+ * signed with before it sends 384 KiB the unit would refuse.
+ */
+void boot_pubkey_fingerprint(uint8_t out[8]);
+
 #endif /* BOOT_VERIFY_IMAGE_H */

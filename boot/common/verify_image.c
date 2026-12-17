@@ -55,3 +55,16 @@ bool boot_image_is_good(uint32_t base, uint32_t max_body) {
   return hal_boot_ed25519_verify(h->sig, boot_pubkey, digest,
                                  sizeof digest) == HAL_OK;
 }
+
+uint32_t boot_image_version(uint32_t base) {
+  return ((const hal_boot_image_header_t *)base)->version;
+}
+
+void boot_pubkey_fingerprint(uint8_t out[8]) {
+  uint8_t d[HAL_BOOT_DIGEST_SIZE];
+  if (hal_boot_hash(d, boot_pubkey, sizeof boot_pubkey) != HAL_OK) {
+    memset(out, 0, 8u);
+    return;
+  }
+  memcpy(out, d, 8u);
+}

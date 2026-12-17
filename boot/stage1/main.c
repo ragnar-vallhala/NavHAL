@@ -196,8 +196,12 @@ static void recovery(const char *why) {
       .sectors = stage2_sectors,
       .sector_count = (uint8_t)(sizeof stage2_sectors / sizeof stage2_sectors[0]),
       .verify = boot_image_is_good,
-      .floor_ok = NULL,
-      .floor_set = NULL,
+      .version = boot_image_version,
+      .floor_get = NULL,
+      .key_fp = boot_pubkey_fingerprint,
+      .stage = 1u,
+      .board_id = 0u,
+      .loader_version = NAVHAL_VERSION,
   };
 
   for (;;) {

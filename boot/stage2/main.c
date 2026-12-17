@@ -157,8 +157,12 @@ static const updater_target_t app_target = {
     .sectors = app_sectors,
     .sector_count = (uint8_t)(sizeof app_sectors / sizeof app_sectors[0]),
     .verify = boot_image_is_good,
-    .floor_ok = floor_ok,
-    .floor_set = floor_set,
+    .version = boot_image_version,
+    .floor_get = floor_get,
+    .key_fp = boot_pubkey_fingerprint,
+    .stage = 2u,
+    .board_id = 0u,
+    .loader_version = NAVHAL_VERSION,
 };
 
 static void update_mode(const char *why) {

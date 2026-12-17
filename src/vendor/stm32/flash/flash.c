@@ -123,6 +123,15 @@ static void _flash_cache_flush_(void) {
   FLASH_ACR = keep | on;      /* back on, but only what was on before */
 }
 
+#ifdef NAVHAL_HOST_FLASH_SIM
+/* The host power-fail test replaces the two primitives that change flash, so it
+ * can stop the "power" at any program or erase and look at what is left. */
+extern void navhal_sim_flash_erase_sector(uint8_t sector);
+extern void navhal_sim_flash_program_half(uint32_t addr, uint16_t data);
+static void _flash_erase_sector_(uint8_t sector) {
+  navhal_sim_flash_erase_sector(sector);
+}
+#else
 static void _flash_erase_sector_(uint8_t sector) {
   _flash_unlock_();
   (void)_flash_wait_();
@@ -134,6 +143,7 @@ static void _flash_erase_sector_(uint8_t sector) {
   _flash_lock_();
   _flash_cache_flush_();
 }
+#endif
 
 static NAVHAL_UNUSED void _flash_program_word_(uint32_t addr, uint32_t data) {
   _flash_unlock_();
@@ -155,6 +165,11 @@ static NAVHAL_UNUSED void _flash_program_word_(uint32_t addr, uint32_t data) {
   _flash_lock_();
 }
 
+#ifdef NAVHAL_HOST_FLASH_SIM
+static void _flash_program_half_word_(uint32_t addr, uint16_t data) {
+  navhal_sim_flash_program_half(addr, data);
+}
+#else
 static void _flash_program_half_word_(uint32_t addr, uint16_t data) {
   _flash_unlock_();
   (void)_flash_wait_();
@@ -171,6 +186,7 @@ static void _flash_program_half_word_(uint32_t addr, uint16_t data) {
   FLASH_CR &= ~FLASH_CR_PG;
   _flash_lock_();
 }
+#endif
 
 static NAVHAL_UNUSED uint32_t _flash_read_word_(uint32_t addr) {
   return *(volatile uint32_t *)addr;
@@ -191,34 +207,6 @@ static uint8_t _flash_calculate_crc_(const uint8_t *value, uint8_t size) {
 }
 
 /* ---- Internal record / storage helpers ---------------------------------- */
-
-static __IO uint8_t *_flash_find_next_free(void) {
-  __IO uint8_t *ptr = (__IO uint8_t *)FLASH_PRIMARY_STORAGE_START;
-  hal_flash_record_t *rec = (hal_flash_record_t *)ptr;
-  while (rec->magic == FLASH_MAGIC_NUMBER &&
-         (uint32_t)ptr < FLASH_PRIMARY_STORAGE_END) {
-    ptr = ptr + rec->size + sizeof(hal_flash_record_t);
-    rec = (hal_flash_record_t *)ptr;
-  }
-  if ((uint32_t)ptr >= FLASH_PRIMARY_STORAGE_END)
-    return NULL;
-  return ptr;
-}
-
-static __IO hal_flash_record_t *_flash_find_first_valid_entry_(uint8_t key) {
-
-  __IO hal_flash_record_t *rec =
-      (__IO hal_flash_record_t *)FLASH_PRIMARY_STORAGE_START;
-  while ((uint32_t)rec < FLASH_PRIMARY_STORAGE_END &&
-         rec->magic == FLASH_MAGIC_NUMBER) {
-    if (rec->key == key && rec->status == FLASH_VALID)
-      return rec;
-    uint8_t *byte_addr = (uint8_t *)rec;
-    byte_addr = byte_addr + rec->size + sizeof(hal_flash_record_t);
-    rec = (hal_flash_record_t *)byte_addr;
-  }
-  return NULL;
-}
 
 static hal_status_t _flash_write_data_(uint32_t addr, const uint8_t *data,
                                        uint8_t size) {
@@ -266,59 +254,189 @@ static NAVHAL_UNUSED hal_status_t _flash_read_data_(uint32_t addr,
   return HAL_OK;
 }
 
-static hal_status_t _flash_shift_sector_primary_to_secondary_(void) {
-  uint8_t *ptr_primary = (uint8_t *)FLASH_PRIMARY_STORAGE_START;
-  uint8_t *ptr_secondary = (uint8_t *)FLASH_SECONDARY_STORAGE_START;
-  hal_flash_record_t *rec_primary = (hal_flash_record_t *)ptr_primary;
-  while (rec_primary->magic == FLASH_MAGIC_NUMBER &&
-         (uint32_t)ptr_primary < FLASH_PRIMARY_STORAGE_END) {
-    if (rec_primary->status != FLASH_VALID) {
-      uint8_t total_size = sizeof(hal_flash_record_t) + rec_primary->size;
-      ptr_primary += total_size;
-      rec_primary = (hal_flash_record_t *)ptr_primary;
-      continue;
-    }
-    uint8_t total_size = sizeof(hal_flash_record_t) + rec_primary->size;
-    hal_status_t status =
-        _flash_write_data_((uint32_t)ptr_secondary, ptr_primary, total_size);
-    if (status != HAL_OK)
-      return status;
-    ptr_primary += total_size;
-    ptr_secondary += total_size;
-    rec_primary = (hal_flash_record_t *)ptr_primary;
-  }
+/* ---- Records, and what a power cut can leave behind ---------------------
+ *
+ * The on-flash format is unchanged: a 6-byte header (magic, key, size, status,
+ * reserved, crc) and the value, padded to an even length. What changed is the
+ * ORDER things are written in, so that a power cut at any program or erase leaves
+ * either the old state or the new one and never a mixture:
+ *
+ *  - A record is written in the dark: crc, size with status "empty", the value,
+ *    the magic and key, and only then is the status programmed to VALID. That last
+ *    step is the commit: it clears seven bits of one byte, and a half-programmed
+ *    byte is never exactly 0x01, so a record is valid completely or not at all.
+ *  - The record a save replaces is deleted AFTER the new one is valid, so there is
+ *    always one valid copy. If the cut falls between the two there are briefly two
+ *    valid records of the key, and a lookup takes the LAST.
+ *  - Compaction copies the live records to the other sector, seals the copy with a
+ *    marker that carries its length and a checksum, and only then erases the
+ *    original. A copy without a valid marker is thrown away; a copy with one is
+ *    trusted and finished. _flash_recover_ does that at the start of every
+ *    operation, so no boot-time hook is needed.
+ */
 
-  return HAL_OK;
+#define FLASH_COMMIT_MAGIC 0xC5u
+#define FLASH_COMMIT_SIG 0xA7u
+#define FLASH_HDR ((uint32_t)sizeof(hal_flash_record_t))
+
+#define KV_P_START ((uint32_t)FLASH_PRIMARY_STORAGE_START)
+#define KV_P_END ((uint32_t)FLASH_PRIMARY_STORAGE_END)
+#define KV_S_START ((uint32_t)FLASH_SECONDARY_STORAGE_START)
+#define KV_S_END ((uint32_t)FLASH_SECONDARY_STORAGE_END)
+
+static const hal_flash_record_t *_rec_at_(uint32_t addr) {
+  return (const hal_flash_record_t *)(uintptr_t)addr;
 }
 
-static hal_status_t _flash_shift_sector_secondary_to_primary_(void) {
-  uint8_t *ptr_primary = (uint8_t *)FLASH_PRIMARY_STORAGE_START;
-  uint8_t *ptr_secondary = (uint8_t *)FLASH_SECONDARY_STORAGE_START;
-  hal_flash_record_t *rec_secondary = (hal_flash_record_t *)ptr_secondary;
-  while (rec_secondary->magic == FLASH_MAGIC_NUMBER &&
-         (uint32_t)ptr_secondary < FLASH_SECONDARY_STORAGE_END) {
-    uint8_t total_size = sizeof(hal_flash_record_t) + rec_secondary->size;
-    hal_status_t status =
-        _flash_write_data_((uint32_t)ptr_primary, ptr_secondary, total_size);
-    if (status != HAL_OK)
-      return status;
-    ptr_primary += total_size;
-    ptr_secondary += total_size;
-    rec_secondary = (hal_flash_record_t *)ptr_secondary;
+/* Header plus value padded to a half-word: where the next record starts. */
+static uint32_t _rec_span_(const hal_flash_record_t *r) {
+  return FLASH_HDR + (((uint32_t)r->size + 1u) & ~1u);
+}
+
+/* The address just past the last well-formed record. Stops at a header without
+ * the magic (blank or torn) and at one whose size would run off the sector. */
+static uint32_t _chain_end_(uint32_t start, uint32_t end) {
+  uint32_t p = start;
+  while (p + FLASH_HDR <= end) {
+    const hal_flash_record_t *r = _rec_at_(p);
+    if (r->magic != FLASH_MAGIC_NUMBER)
+      break;
+    uint32_t span = _rec_span_(r);
+    if (p + span > end)
+      break;
+    p += span;
   }
-  return HAL_OK;
+  return p;
+}
+
+static bool _blank_(uint32_t addr, uint32_t n) {
+  for (uint32_t i = 0; i < n; i++)
+    if (*(const volatile uint8_t *)(uintptr_t)(addr + i) != 0xFFu)
+      return false;
+  return true;
+}
+
+/* Where the next record goes, or 0 when the sector is full or has something
+ * torn at its end -- which is the same answer, because compaction clears both. */
+static uint32_t _flash_find_next_free(void) {
+  uint32_t p = _chain_end_(KV_P_START, KV_P_END);
+  if (p + FLASH_HDR > KV_P_END || !_blank_(p, FLASH_HDR))
+    return 0u;
+  return p;
+}
+
+/* The last valid record of a key: the newest, if a cut left two. */
+static const hal_flash_record_t *_flash_find_last_valid_(uint8_t key) {
+  const hal_flash_record_t *found = NULL;
+  uint32_t end = _chain_end_(KV_P_START, KV_P_END);
+  for (uint32_t p = KV_P_START; p < end; p += _rec_span_(_rec_at_(p))) {
+    const hal_flash_record_t *r = _rec_at_(p);
+    if (r->key == key && r->status == FLASH_VALID)
+      found = r;
+  }
+  return found;
+}
+
+static void _flash_program_status_(const hal_flash_record_t *r, uint8_t status) {
+  /* size and status share a half-word; the size is rewritten unchanged. */
+  _flash_program_half_word_((uint32_t)(uintptr_t)r + 2u,
+                            (uint16_t)(r->size | ((uint16_t)status << 8)));
+}
+
+/* Delete every valid record of a key except `keep` (NULL keeps none). */
+static uint32_t _flash_delete_valid_(uint8_t key, const hal_flash_record_t *keep) {
+  uint32_t n = 0;
+  uint32_t end = _chain_end_(KV_P_START, KV_P_END);
+  for (uint32_t p = KV_P_START; p < end; p += _rec_span_(_rec_at_(p))) {
+    const hal_flash_record_t *r = _rec_at_(p);
+    if (r != keep && r->key == key && r->status == FLASH_VALID) {
+      _flash_program_status_(r, FLASH_DELETED);
+      n++;
+    }
+  }
+  return n;
+}
+
+static void _flash_copy_(uint32_t dst, uint32_t src, uint32_t n) {
+  for (uint32_t i = 0; i < n; i += 2u)
+    _flash_program_half_word_(dst + i, _flash_read_half_word_(src + i));
+}
+
+static uint16_t _flash_fletcher16_(uint32_t addr, uint32_t len) {
+  uint32_t a = 0, b = 0;
+  for (uint32_t i = 0; i < len; i++) {
+    a = (a + *(const volatile uint8_t *)(uintptr_t)(addr + i)) % 255u;
+    b = (b + a) % 255u;
+  }
+  return (uint16_t)((b << 8) | a);
+}
+
+/* The sealed length of the copy in the secondary sector, or -1 if it has no
+ * valid marker (never written, torn, or the sector was being erased). */
+static int32_t _flash_sealed_len_(void) {
+  uint32_t m = _chain_end_(KV_S_START, KV_S_END);
+  if (m + FLASH_HDR > KV_S_END)
+    return -1;
+  const volatile uint8_t *b = (const volatile uint8_t *)(uintptr_t)m;
+  if (b[0] != FLASH_COMMIT_MAGIC || b[1] != FLASH_COMMIT_SIG)
+    return -1;
+  uint32_t len = (uint32_t)b[2] | ((uint32_t)b[3] << 8);
+  uint16_t sum = (uint16_t)((uint32_t)b[4] | ((uint32_t)b[5] << 8));
+  if (len != m - KV_S_START || _flash_fletcher16_(KV_S_START, len) != sum)
+    return -1;
+  return (int32_t)len;
+}
+
+/* The second half of compaction, from a sealed copy: erase the original, copy
+ * back, erase the copy. Safe to run again from the top at any point, because the
+ * copy is untouched until the very last step. */
+static void _flash_finish_compaction_(uint32_t len) {
+  _flash_erase_sector_(PRIMARY_FLASH_SECTOR);
+  _flash_copy_(KV_P_START, KV_S_START, len);
+  _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
+}
+
+/* Called first by every operation. A secondary sector that is not blank is a
+ * compaction a power cut interrupted: finish it if it was sealed, otherwise it
+ * was only a draft and the primary is still whole, so drop it. */
+static void _flash_recover_(void) {
+  if (_blank_(KV_S_START, FLASH_HDR))
+    return;
+  int32_t len = _flash_sealed_len_();
+  if (len >= 0)
+    _flash_finish_compaction_((uint32_t)len);
+  else
+    _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
 }
 
 static hal_status_t _flash_compact_storage_(void) {
-  hal_status_t status;
-  status = _flash_shift_sector_primary_to_secondary_();
-  if (status != HAL_OK)
-    return status;
-  _flash_erase_sector_(PRIMARY_FLASH_SECTOR);
-  status = _flash_shift_sector_secondary_to_primary_();
-  if (status != HAL_OK)
-    return status;
+  /* Start from a sector known to be blank: the last erase may have been cut. */
   _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
+  uint32_t dst = KV_S_START;
+  uint32_t end = _chain_end_(KV_P_START, KV_P_END);
+  for (uint32_t p = KV_P_START; p < end; p += _rec_span_(_rec_at_(p))) {
+    const hal_flash_record_t *r = _rec_at_(p);
+    if (r->status != FLASH_VALID || _flash_find_last_valid_(r->key) != r)
+      continue; /* deleted, pending, torn, or superseded */
+    uint32_t span = _rec_span_(r);
+    if (dst + span + FLASH_HDR > KV_S_END) { /* the marker needs room too */
+      _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
+      return HAL_ERR_NO_MEM;
+    }
+    _flash_copy_(dst, p, span);
+    dst += span;
+  }
+  if (dst + FLASH_HDR > KV_S_END) {
+    _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
+    return HAL_ERR_NO_MEM;
+  }
+  uint32_t len = dst - KV_S_START;
+  /* Seal: length and checksum first, the magic half-word last. */
+  _flash_program_half_word_(dst + 2u, (uint16_t)len);
+  _flash_program_half_word_(dst + 4u, _flash_fletcher16_(KV_S_START, len));
+  _flash_program_half_word_(dst, (uint16_t)(FLASH_COMMIT_MAGIC |
+                                            ((uint16_t)FLASH_COMMIT_SIG << 8)));
+  _flash_finish_compaction_(len);
   return HAL_OK;
 }
 
@@ -327,56 +445,52 @@ static hal_status_t _flash_compact_storage_(void) {
 static hal_status_t stm32_flash_save(uint8_t key, const uint8_t *value,
                                      uint8_t size) {
   /* value non-NULL and size != 0: validated by the public layer. */
-  __IO uint8_t *ptr = _flash_find_next_free();
-  if (ptr == NULL) {
+  _flash_recover_();
+  uint32_t span = FLASH_HDR + (((uint32_t)size + 1u) & ~1u);
+  uint32_t p = _flash_find_next_free();
+  if (p == 0u || p + span > KV_P_END) {
     hal_status_t status = _flash_compact_storage_();
     if (status != HAL_OK)
       return status;
-    ptr = _flash_find_next_free();
-    if (ptr == NULL)
+    p = _flash_find_next_free();
+    if (p == 0u || p + span > KV_P_END)
       return HAL_ERR_IO;
   }
 
-  __IO hal_flash_record_t *last_rec = _flash_find_first_valid_entry_(key);
-  if (last_rec != NULL) {
-    hal_flash_record_t updated_last_rec;
-    hal_memcpy(&updated_last_rec, (const void *)last_rec,
-               sizeof(hal_flash_record_t));
-    updated_last_rec.status = FLASH_DELETED;
-    hal_status_t status = _flash_write_data_(
-        (uint32_t)(last_rec), (const uint8_t *)&updated_last_rec,
-        sizeof(hal_flash_record_t));
-    if (status != HAL_OK)
-      return status;
-  }
-
-  hal_flash_record_t rec;
-  rec.key = key;
-  rec.magic = FLASH_MAGIC_NUMBER;
-  rec.size = size;
-  rec.status = FLASH_VALID;
-  rec.crc = _flash_calculate_crc_(value, size);
-  hal_status_t status = _flash_write_data_(
-      (uint32_t)ptr, (const uint8_t *)&rec, sizeof(hal_flash_record_t));
+  /* In the dark first (see the block comment above), commit last. */
+  uint16_t crc = _flash_calculate_crc_(value, size);
+  _flash_program_half_word_(p + 4u, (uint16_t)(0xFFu | ((uint16_t)crc << 8)));
+  _flash_program_half_word_(p + 2u,
+                            (uint16_t)(size | ((uint16_t)FLASH_EMPTY << 8)));
+  hal_status_t status = _flash_write_data_(p + FLASH_HDR, value, size);
   if (status != HAL_OK)
     return status;
-  ptr += (sizeof(hal_flash_record_t) % 2 == 0 ? sizeof(hal_flash_record_t)
-                                              : sizeof(hal_flash_record_t) + 1);
-  status = _flash_write_data_((uint32_t)ptr, value, size);
-  return status;
+  _flash_program_half_word_(
+      p, (uint16_t)(FLASH_MAGIC_NUMBER | ((uint16_t)key << 8)));
+  const hal_flash_record_t *rec = _rec_at_(p);
+  _flash_program_status_(rec, FLASH_VALID);
+
+  /* Only now does the old value go. A cut before this line leaves two valid
+   * records of the key and a lookup takes the later one. */
+  (void)_flash_delete_valid_(key, rec);
+  return HAL_OK;
 }
 
 static hal_status_t stm32_flash_read(uint8_t key, uint8_t *value,
                                      uint8_t *size) {
   /* value and size non-NULL: validated by the public layer. The not-found path
    * below stores *size = 0 unguarded, which faults on Cortex-M7 if that ever
-   * stops holding. */
-  __IO hal_flash_record_t *last_rec = _flash_find_first_valid_entry_(key);
+   * stops holding.
+   *
+   * The contract callers can rely on: HAL_ERR with *size == 0 means the key is
+   * absent; HAL_ERR with *size > 0 means a record was found and its CRC failed. */
+  _flash_recover_();
+  const hal_flash_record_t *last_rec = _flash_find_last_valid_(key);
   if (last_rec == NULL) {
     *size = 0;
     return HAL_ERR;
   }
-  uint8_t *src = ((uint8_t *)last_rec) + sizeof(hal_flash_record_t);
+  const uint8_t *src = ((const uint8_t *)last_rec) + sizeof(hal_flash_record_t);
   *size = last_rec->size;
   hal_memcpy(value, src, *size);
   if (last_rec->crc != _flash_calculate_crc_(value, *size))
@@ -385,25 +499,22 @@ static hal_status_t stm32_flash_read(uint8_t key, uint8_t *value,
 }
 
 static hal_status_t stm32_flash_delete(uint8_t key) {
-  __IO hal_flash_record_t *rec = _flash_find_first_valid_entry_(key);
-  if (rec == NULL)
-    return HAL_ERR; // key not found
-
-  hal_flash_record_t updated;
-  hal_memcpy(&updated, (const void *)rec, sizeof(hal_flash_record_t));
-  updated.status = FLASH_DELETED;
-  return _flash_write_data_((uint32_t)rec, (const uint8_t *)&updated,
-                            sizeof(hal_flash_record_t));
+  _flash_recover_();
+  /* Every valid record of the key, so a stale one a cut left behind cannot
+   * resurface once the newest is gone. */
+  return _flash_delete_valid_(key, NULL) == 0u ? HAL_ERR : HAL_OK;
 }
 
 static hal_status_t stm32_flash_erase(void) {
-  _flash_erase_sector_(PRIMARY_FLASH_SECTOR);
+  /* The copy first: a copy that survives while the primary is erased would be
+   * "recovered" back over what the caller asked to erase. */
   _flash_erase_sector_(SECONDARY_FLASH_SECTOR);
+  _flash_erase_sector_(PRIMARY_FLASH_SECTOR);
   return HAL_OK;
 }
 
 static bool stm32_flash_needs_compaction(void) {
-  return _flash_find_next_free() == NULL;
+  return _flash_find_next_free() == 0u;
 }
 
 /* ---- Raw partition access, for a loader writing an image ---------------- */

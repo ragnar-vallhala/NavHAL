@@ -27,6 +27,7 @@
 #include "common/hal_boot.h"
 #include "common/hal_bootmap.h"
 #include "common/hal_flash.h"
+#include "common/hal_reset.h"
 #include "common/hal_watchdog.h"
 
 #include <string.h>
@@ -35,6 +36,12 @@
  * refused rather than attempted: programming into un-erased flash yields the AND
  * of old and new, which verifies as corrupt and looks like a transfer fault. */
 static bool erased;
+
+/* Where the next write must land, and the CRC of everything accepted so far.
+ * Writes are strictly sequential: a loader that took any offset in any order
+ * could not say how much of an image it holds, and a host could not resume. */
+static uint32_t next_off;
+static uint32_t crc_run;
 
 /* CRC-32/MPEG-2 in software, deliberately not hal_crc.
  *
@@ -111,9 +118,41 @@ static bool read_frame(const recovery_transport_t *t, uint8_t *cmd,
   return calc == want;
 }
 
-static void reply(const recovery_transport_t *t, uint8_t status, uint8_t code) {
-  t->put(status);
-  t->put(code);
+/* A reply is a frame, like a request, so a noisy line cannot hand a host a
+ * half-reply it takes for a whole one:
+ *
+ *   'N' 'H' status code cmd len_lo len_hi data[len] crc32
+ *
+ * The CRC covers status through the last data byte. `cmd` echoes the request it
+ * answers, so a stale reply read after a resync is recognisable. Data is present
+ * only on an ACK. */
+#define REPLY_MAX_DATA 48u
+
+static void le(uint8_t *buf, uint16_t *n, uint32_t v, unsigned bytes) {
+  for (unsigned i = 0; i < bytes; i++)
+    buf[(*n)++] = (uint8_t)(v >> (8u * i));
+}
+
+static void send_reply(const recovery_transport_t *t, uint8_t status,
+                       uint8_t code, uint8_t cmd, const uint8_t *data,
+                       uint16_t n) {
+  const uint8_t head[5] = {status, code, cmd, (uint8_t)n, (uint8_t)(n >> 8)};
+  uint32_t crc = crc32_mpeg2(0xFFFFFFFFu, head, sizeof head);
+  crc = crc32_mpeg2(crc, data, n);
+
+  t->put(RECOVERY_SYNC0);
+  t->put(RECOVERY_SYNC1);
+  for (unsigned i = 0; i < sizeof head; i++)
+    t->put(head[i]);
+  for (uint16_t i = 0; i < n; i++)
+    t->put(data[i]);
+  for (unsigned i = 0; i < 4u; i++)
+    t->put((uint8_t)(crc >> (8u * i)));
+}
+
+static void reply(const recovery_transport_t *t, uint8_t status, uint8_t code,
+                  uint8_t cmd) {
+  send_reply(t, status, code, cmd, NULL, 0u);
 }
 
 static uint8_t do_write(const updater_target_t *tgt, const uint8_t *payload,
@@ -132,10 +171,60 @@ static uint8_t do_write(const updater_target_t *tgt, const uint8_t *payload,
    * its own bounds rather than rely on being stopped. */
   if (off > tgt->size || n > tgt->size - off)
     return RECOVERY_ERR_RANGE;
+  if (off != next_off)
+    return RECOVERY_ERR_ORDER;
 
   if (hal_flash_raw_program(tgt->base + off, &payload[4], n) != HAL_OK)
     return RECOVERY_ERR_FLASH;
+  crc_run = crc32_mpeg2(crc_run, &payload[4], n);
+  next_off = off + n;
   return RECOVERY_ERR_NONE;
+}
+
+static uint8_t image_state(const updater_target_t *tgt) {
+  if (!tgt->verify(tgt->base, tgt->max_body))
+    return RECOVERY_IMG_INVALID;
+  if (tgt->floor_get != NULL && tgt->version(tgt->base) < tgt->floor_get())
+    return RECOVERY_IMG_OLD;
+  return RECOVERY_IMG_OK;
+}
+
+static void send_info(const recovery_transport_t *t,
+                      const updater_target_t *tgt) {
+  const uint8_t st = image_state(tgt);
+  uint8_t fp[8] = {0};
+  if (tgt->key_fp != NULL)
+    tgt->key_fp(fp);
+
+  uint8_t d[REPLY_MAX_DATA];
+  uint16_t n = 0;
+  d[n++] = tgt->stage;
+  d[n++] = st;
+  le(d, &n, tgt->board_id, 2);
+  le(d, &n, tgt->base, 4);
+  le(d, &n, tgt->size, 4);
+  le(d, &n, tgt->max_body, 4);
+  le(d, &n, tgt->loader_version, 4);
+  le(d, &n, st == RECOVERY_IMG_INVALID ? 0u : tgt->version(tgt->base), 4);
+  le(d, &n, tgt->floor_get != NULL ? tgt->floor_get() : 0u, 4);
+  memcpy(&d[n], fp, sizeof fp);
+  n += (uint16_t)sizeof fp;
+  le(d, &n, RECOVERY_CHUNK, 2);
+  le(d, &n, 0u, 2);
+  send_reply(t, RECOVERY_ACK, (uint8_t)RECOVERY_VERSION, RECOVERY_CMD_INFO, d,
+             n);
+}
+
+static void send_status(const recovery_transport_t *t) {
+  uint8_t d[RECOVERY_STATUS_LEN];
+  uint16_t n = 0;
+  d[n++] = !erased ? RECOVERY_ST_IDLE
+           : next_off == 0u ? RECOVERY_ST_ERASED
+                            : RECOVERY_ST_WRITING;
+  le(d, &n, 0u, 3);
+  le(d, &n, next_off, 4);
+  le(d, &n, crc_run, 4);
+  send_reply(t, RECOVERY_ACK, RECOVERY_ERR_NONE, RECOVERY_CMD_STATUS, d, n);
 }
 
 void updater_serve(const recovery_transport_t *t,
@@ -145,20 +234,27 @@ void updater_serve(const recovery_transport_t *t,
   uint16_t len = 0;
 
   erased = false;
+  next_off = 0u;
+  crc_run = 0xFFFFFFFFu;
 
   for (;;) {
     (void)hal_watchdog_kick();
 
     if (!read_frame(t, &cmd, payload, &len)) {
       /* A bad CRC or a truncated frame: say so and resync. Not fatal -- a noisy
-       * line should cost a retry, not a recovery session. */
-      reply(t, RECOVERY_NAK, RECOVERY_ERR_CRC);
+       * line should cost a retry, not a recovery session. The command is not
+       * known to be intact, so it is reported as zero. */
+      reply(t, RECOVERY_NAK, RECOVERY_ERR_CRC, 0u);
       continue;
     }
 
     switch (cmd) {
     case RECOVERY_CMD_INFO:
-      reply(t, RECOVERY_ACK, (uint8_t)RECOVERY_VERSION);
+      send_info(t, tgt);
+      break;
+
+    case RECOVERY_CMD_STATUS:
+      send_status(t);
       break;
 
     case RECOVERY_CMD_ERASE: {
@@ -166,6 +262,7 @@ void updater_serve(const recovery_transport_t *t,
        * and a half-erased partition is the one state that looks like a transfer
        * fault rather than an incomplete erase. */
       uint8_t err = RECOVERY_ERR_NONE;
+      erased = false;
       for (uint8_t i = 0; i < tgt->sector_count; i++) {
         (void)hal_watchdog_kick(); /* a 128 KiB erase outlasts any sane timeout */
         if (hal_flash_raw_erase_sector(tgt->sectors[i]) != HAL_OK) {
@@ -174,13 +271,22 @@ void updater_serve(const recovery_transport_t *t,
         }
       }
       erased = (err == RECOVERY_ERR_NONE);
-      reply(t, erased ? RECOVERY_ACK : RECOVERY_NAK, err);
+      next_off = 0u;
+      crc_run = 0xFFFFFFFFu;
+      reply(t, erased ? RECOVERY_ACK : RECOVERY_NAK, err, cmd);
       break;
     }
 
     case RECOVERY_CMD_WRITE: {
       uint8_t err = do_write(tgt, payload, len);
-      reply(t, err == RECOVERY_ERR_NONE ? RECOVERY_ACK : RECOVERY_NAK, err);
+      if (err == RECOVERY_ERR_NONE) {
+        uint8_t d[RECOVERY_WRITE_LEN];
+        uint16_t n = 0;
+        le(d, &n, next_off, 4);
+        send_reply(t, RECOVERY_ACK, err, cmd, d, n);
+      } else {
+        reply(t, RECOVERY_NAK, err, cmd);
+      }
       break;
     }
 
@@ -189,46 +295,23 @@ void updater_serve(const recovery_transport_t *t,
        * reported success by a different rule than the one that decides whether
        * the board boots would be worse than no report at all. */
       if (!tgt->verify(tgt->base, tgt->max_body)) {
-        reply(t, RECOVERY_NAK, RECOVERY_ERR_VERIFY);
+        reply(t, RECOVERY_NAK, RECOVERY_ERR_VERIFY, cmd);
         break;
       }
       /* A signed image that is older than the floor is refused here as well as
        * on the boot path, so a host learns before it resets the board. */
-      if (tgt->floor_ok != NULL) {
-        const hal_boot_image_header_t *h =
-            (const hal_boot_image_header_t *)tgt->base;
-        if (!tgt->floor_ok(h->version)) {
-          reply(t, RECOVERY_NAK, RECOVERY_ERR_ROLLBACK);
-          break;
-        }
-      }
-      reply(t, RECOVERY_ACK, RECOVERY_ERR_NONE);
-      break;
-
-    case RECOVERY_CMD_FLOOR: {
-      if (tgt->floor_set == NULL) {
-        reply(t, RECOVERY_NAK, RECOVERY_ERR_CMD);
+      if (tgt->floor_get != NULL && tgt->version(tgt->base) < tgt->floor_get()) {
+        reply(t, RECOVERY_NAK, RECOVERY_ERR_ROLLBACK, cmd);
         break;
       }
-      if (len != 4u) {
-        reply(t, RECOVERY_NAK, RECOVERY_ERR_LEN);
-        break;
-      }
-      uint32_t v = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
-                   ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
-      if (tgt->floor_set(v)) {
-        reply(t, RECOVERY_ACK, RECOVERY_ERR_NONE);
-      } else {
-        reply(t, RECOVERY_NAK, RECOVERY_ERR_STORE);
-      }
+      reply(t, RECOVERY_ACK, RECOVERY_ERR_NONE, cmd);
       break;
-    }
 
     case RECOVERY_CMD_RUN:
       /* Refuse to reset into something that will not boot: a reset that lands
        * straight back here tells the host nothing it did not already know. */
       if (!tgt->verify(tgt->base, tgt->max_body)) {
-        reply(t, RECOVERY_NAK, RECOVERY_ERR_VERIFY);
+        reply(t, RECOVERY_NAK, RECOVERY_ERR_VERIFY, cmd);
         break;
       }
 
@@ -241,7 +324,7 @@ void updater_serve(const recovery_transport_t *t,
        * host", it is "the partition now holds something signed". */
       (void)hal_boot_mark_healthy();
 
-      reply(t, RECOVERY_ACK, RECOVERY_ERR_NONE);
+      reply(t, RECOVERY_ACK, RECOVERY_ERR_NONE, cmd);
       /* Reset rather than jump: the normal boot path re-reads the request, the
        * attempt count and the signature, so there is one decision point and not
        * two. */
@@ -249,7 +332,7 @@ void updater_serve(const recovery_transport_t *t,
       break;
 
     default:
-      reply(t, RECOVERY_NAK, RECOVERY_ERR_CMD);
+      reply(t, RECOVERY_NAK, RECOVERY_ERR_CMD, cmd);
       break;
     }
   }

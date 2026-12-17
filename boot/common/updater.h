@@ -32,13 +32,28 @@
  * CRC-32 on this part. The reply is two bytes: a status and a code, so a host
  * learns why rather than only that.
  *
- * Commands:
+ * Commands (protocol version 2):
  *
- *   'I' info     payload none          -> code carries the protocol version
+ *   'I' info     payload none          -> ACK, then the info block below
+ *   'S' status   payload none          -> ACK, then state, next offset, running CRC
  *   'E' erase    payload none          -> erase the target partition
- *   'W' write    payload off32 + data  -> program data at off32 from the base
+ *   'W' write    payload off32 + data  -> program data; off32 must be next_off
  *   'V' verify   payload none          -> run the real verify over the partition
  *   'R' run      payload none          -> reset, so the normal path re-decides
+ *
+ * A reply is a frame too, so a noisy line cannot hand a host half of one:
+ *
+ *     'N' 'H' status code cmd len_lo len_hi data[len] crc32
+ *
+ * Status and code as in version 1, `cmd` the command it answers, data present
+ * only on an ACK, and the same CRC over status through the last data byte. A
+ * version 1 loader answers with a bare two-byte `status code`; a host tells the
+ * two apart because a version 1 NAK code is never 'H'.
+ *
+ * The set-floor command of version 1 ('F') is gone. It let any host on the
+ * console set the rollback floor to any value: raised, it locked out every app
+ * update; lowered, it defeated rollback protection. The floor is now only ever
+ * raised by stage-2 itself, to the version of an image that has verified.
  *
  * Each stage serves exactly one partition -- stage-1 writes stage-2, stage-2
  * writes the app -- which is why the target is a parameter rather than a
@@ -66,7 +81,7 @@
 #define RECOVERY_CMD_WRITE  'W'
 #define RECOVERY_CMD_VERIFY 'V'
 #define RECOVERY_CMD_RUN    'R'
-#define RECOVERY_CMD_FLOOR  'F' /**< payload u32: set the rollback floor */
+#define RECOVERY_CMD_STATUS 'S'
 
 /** @brief Reply status bytes. */
 #define RECOVERY_ACK 'K'
@@ -83,12 +98,52 @@
 #define RECOVERY_ERR_NOT_ERASED 0x07u /**< write before an erase */
 #define RECOVERY_ERR_ROLLBACK  0x08u /**< image version is below the floor */
 #define RECOVERY_ERR_STORE     0x09u /**< the KV store refused the floor */
+#define RECOVERY_ERR_ORDER     0x0Au /**< write offset is not next_off */
 
 /** @brief Protocol version, returned by ::RECOVERY_CMD_INFO. */
-#define RECOVERY_VERSION 1u
+#define RECOVERY_VERSION 2u
 
-/** @brief Largest payload a frame may carry: a 4-byte offset plus 256 data. */
-#define RECOVERY_MAX_PAYLOAD 260u
+/** @brief Largest data bytes one write carries. */
+#define RECOVERY_CHUNK 256u
+
+/** @brief Largest payload a frame may carry: a 4-byte offset plus a chunk. */
+#define RECOVERY_MAX_PAYLOAD (4u + RECOVERY_CHUNK)
+
+/** @brief Image states reported in the info block. */
+#define RECOVERY_IMG_INVALID  0u /**< empty, partial, or fails verification */
+#define RECOVERY_IMG_OK       1u /**< verifies, and is not below the floor */
+#define RECOVERY_IMG_OLD      2u /**< verifies, but is below the rollback floor */
+
+/** @brief Loader states reported by status. */
+#define RECOVERY_ST_IDLE     0u /**< this session has not erased */
+#define RECOVERY_ST_ERASED   1u /**< erased, nothing written */
+#define RECOVERY_ST_WRITING  2u /**< some of an image has been accepted */
+
+/** @brief Sizes of the data blocks an ACK carries. */
+#define RECOVERY_INFO_LEN   40u
+#define RECOVERY_STATUS_LEN 12u
+#define RECOVERY_WRITE_LEN  4u
+
+/*
+ * Info block, little-endian, at offsets:
+ *   0  u8   stage            1 or 2
+ *   1  u8   image state      RECOVERY_IMG_*
+ *   2  u16  board id         0 = not enforced
+ *   4  u32  target base
+ *   8  u32  target size
+ *  12  u32  target max body
+ *  16  u32  loader version   NAVHAL_VERSION of this stage
+ *  20  u32  installed version (0 unless the image state is not INVALID)
+ *  24  u32  rollback floor
+ *  28  u8[8] key fingerprint: first 8 bytes of SHA-256 of the public key
+ *  36  u16  max chunk
+ *  38  u16  reserved, zero
+ *
+ * Status block: u8 state, u8[3] zero, u32 next_off, u32 crc_so_far. crc_so_far
+ * is CRC-32/MPEG-2 over the bytes accepted so far, the same function as the
+ * frame CRC, so a host can check that the loader's idea of the prefix matches
+ * its own before resuming.
+ */
 
 
 /* The partition a stage manages must not contain the key-value store's sectors:
@@ -138,12 +193,17 @@ typedef struct {
       a host is never told an image is good by a rule the boot path disagrees
       with. */
   bool (*verify)(uint32_t base, uint32_t max_body);
-  /** Rollback floor, or NULL when the stage does not enforce one. Stage-1 does
-      not: stage-2 is not versioned against a floor, since the thing that would
-      roll it back is the only thing that can write it. */
-  bool (*floor_ok)(uint32_t version);
-  /** Set the floor, or NULL. */
-  bool (*floor_set)(uint32_t version);
+  /** Version of the image at @c base. Called only after @c verify has passed. */
+  uint32_t (*version)(uint32_t base);
+  /** Current rollback floor, or NULL when the stage does not enforce one. Stage-1
+      does not: stage-2 is not versioned against a floor, since the thing that
+      would roll it back is the only thing that can write it. */
+  uint32_t (*floor_get)(void);
+  /** Fill 8 bytes with the public key's fingerprint. */
+  void (*key_fp)(uint8_t out[8]);
+  uint8_t stage;      /**< 1 or 2, reported in the info block. */
+  uint16_t board_id;  /**< reported in the info block; 0 = not enforced. */
+  uint32_t loader_version; /**< reported in the info block. */
 } updater_target_t;
 
 /**

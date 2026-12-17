@@ -61,6 +61,9 @@ V1_MAGIC = 0x4D49484E  # "NHIM": header version 1, refused by every v2 loader
 #: loader. Mirrors hal_boot_seq in src/common/hal_boot.c.
 ENTER_SEQUENCE = bytes([0xB0, 0x07, 0xC0, 0xDE, 0xA5, 0x3C, 0x69, 0x96])
 
+ERR_CRC = 0x01
+WRITE_CRC_RESENDS = 3
+
 ERRORS = {
     0x00: "none",
     0x01: "frame CRC mismatch",
@@ -307,11 +310,18 @@ class Session:
             if hasattr(self.t, "flush"):
                 self.t.flush()
             reply = read_reply(self.t)
-            if reply is not None and reply.cmd == bytes(cmd):
+            if reply is not None and (reply.cmd == bytes(cmd) or
+                                      self._is_crc_nak(reply)):
                 return reply
             last = reply
         raise ProtocolError(f"no valid reply to {bytes(cmd)!r}"
                             + (f" (last: {last})" if last else ""))
+
+    @staticmethod
+    def _is_crc_nak(reply):
+        """The loader answers a frame whose CRC failed with NAK ERR_CRC and cmd 0,
+        since it cannot trust the command byte of a damaged frame."""
+        return (not reply.ok) and reply.code == ERR_CRC and reply.cmd == b"\x00"
 
     def expect_ack(self, cmd, payload=b"", **kw):
         r = self.request(cmd, payload, **kw)
@@ -329,10 +339,16 @@ class Session:
         self.expect_ack(CMD_ERASE, timeout=self.T_ERASE, retries=0)
 
     def write(self, off, data):
-        r = self.request(CMD_WRITE, struct.pack("<I", off) + data, retries=0)
-        if not r.ok:
-            raise DeviceRefused(CMD_WRITE, r.code)
-        return struct.unpack("<I", r.data)[0]  # next_off
+        # ERR_CRC means the loader saw a damaged frame and wrote nothing, so the
+        # same chunk at the same offset can be sent again. Every other refusal is
+        # the device's answer and is raised.
+        for _ in range(WRITE_CRC_RESENDS + 1):
+            r = self.request(CMD_WRITE, struct.pack("<I", off) + data, retries=0)
+            if r.ok:
+                return struct.unpack("<I", r.data)[0]  # next_off
+            if r.code != ERR_CRC:
+                break
+        raise DeviceRefused(CMD_WRITE, r.code)
 
     def verify(self):
         self.expect_ack(CMD_VERIFY, timeout=self.T_VERIFY)

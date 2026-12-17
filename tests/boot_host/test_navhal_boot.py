@@ -289,6 +289,38 @@ class Upload(unittest.TestCase):
             s.upload(image("app_navixsm_v7.img"), PUB)
         self.assertNotIn(b"E", dev.log)
 
+    def test_a_crc_nak_on_one_write_is_resent_and_the_upload_completes(self):
+        s, dev = self.sess(stage=2, board=2)
+        img = image("app_navixsm_v7.img")
+        orig, hit = dev.write, []
+
+        def noisy(data):
+            if (not hit and data[2:3] == b"W" and
+                    struct.unpack_from("<I", data, 5)[0] == 256):
+                hit.append(1)
+                data = data[:-1] + bytes([data[-1] ^ 0xFF])
+            orig(data)
+        dev.write = noisy
+        s.upload(img, PUB)
+        self.assertEqual(bytes(dev.mem), img)
+        self.assertEqual(hit, [1])
+        self.assertEqual(dev.log.count(b"E"), 1)
+        self.assertNotIn(b"S", dev.log)  # resent directly, no resume detour
+
+    def test_a_persistent_crc_nak_gives_up_with_its_code(self):
+        s, dev = self.sess(stage=2, board=2)
+        orig = dev.write
+
+        def always_bad(data):
+            if data[2:3] == b"W":
+                data = data[:-1] + bytes([data[-1] ^ 0xFF])
+            orig(data)
+        dev.write = always_bad
+        with self.assertRaises(nb.DeviceRefused) as cm:
+            s.upload(image("app_navixsm_v7.img"), PUB)
+        self.assertEqual(cm.exception.code, 0x01)
+        self.assertEqual(dev.log.count(b"E"), 1)
+
     def test_a_hard_write_refusal_aborts_with_its_code(self):
         s, dev = self.sess(stage=2, board=2)
         orig = dev._handle

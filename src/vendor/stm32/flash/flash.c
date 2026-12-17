@@ -242,10 +242,12 @@ static hal_status_t _flash_write_data_(uint32_t addr, const uint8_t *data,
   if (size == 0)
     return HAL_ERR_IO;
 
-  uint8_t padded_size = (size % 2 == 0) ? size : size + 1;
+  /* 16 bits: a 255-byte value pads to 256, which wrapped to 0 in a uint8_t and
+   * wrote nothing at all. */
+  uint16_t padded_size = (size % 2 == 0) ? size : (uint16_t)(size + 1u);
   uint16_t half_word = 0;
 
-  for (uint8_t i = 0; i < padded_size; i += 2) {
+  for (uint16_t i = 0; i < padded_size; i += 2) {
     if (i + 1 < size) {
       // Normal case: 2 valid bytes
       half_word = (data[i + 1] << 8) | data[i];
@@ -409,7 +411,9 @@ static int32_t _flash_sealed_len_(void) {
   const volatile uint8_t *b = (const volatile uint8_t *)(uintptr_t)m;
   if (b[0] != FLASH_COMMIT_MAGIC || b[1] != FLASH_COMMIT_SIG)
     return -1;
-  uint32_t len = (uint32_t)b[2] | ((uint32_t)b[3] << 8);
+  /* Half-words: the copy can exceed 64 KiB (up to 255 keys of 255 bytes), and a
+   * sector can be 256 KiB, so a 16-bit byte count would truncate. */
+  uint32_t len = ((uint32_t)b[2] | ((uint32_t)b[3] << 8)) << 1;
   uint16_t sum = (uint16_t)((uint32_t)b[4] | ((uint32_t)b[5] << 8));
   if (len != m - KV_S_START || _flash_fletcher16_(KV_S_START, len) != sum)
     return -1;
@@ -461,7 +465,7 @@ static hal_status_t _flash_compact_storage_(void) {
   }
   uint32_t len = dst - KV_S_START;
   /* Seal: length and checksum first, the magic half-word last. */
-  _flash_program_half_word_(dst + 2u, (uint16_t)len);
+  _flash_program_half_word_(dst + 2u, (uint16_t)(len >> 1));
   _flash_program_half_word_(dst + 4u, _flash_fletcher16_(KV_S_START, len));
   _flash_program_half_word_(dst, (uint16_t)(FLASH_COMMIT_MAGIC |
                                             ((uint16_t)FLASH_COMMIT_SIG << 8)));

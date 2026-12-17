@@ -55,6 +55,8 @@ static struct {
   int mode;
   int dead;         /* power is gone: every later primitive does nothing */
   uint32_t erases;  /* completed or attempted erases, to spot a compaction */
+  uint32_t erase_step[8]; /* the step number of each erase since sim_arm */
+  uint32_t n_erase;
   uint32_t illegal; /* programs that asked for a bit to go from 0 to 1 */
 } sim;
 
@@ -63,6 +65,7 @@ static void sim_arm(uint32_t cut_at, int mode) {
   sim.cut_at = cut_at;
   sim.mode = mode;
   sim.dead = 0;
+  sim.n_erase = 0;
 }
 
 static void sim_boot(void) { sim_arm(0, CUT_NONE); }
@@ -101,6 +104,8 @@ void navhal_sim_flash_erase_sector(uint8_t sector) {
   }
   sim.step++;
   sim.erases++;
+  if (sim.n_erase < 8u)
+    sim.erase_step[sim.n_erase++] = sim.step;
   uint8_t *base = (uint8_t *)(uintptr_t)start;
   uint32_t len = end - start;
   if (sim.cut_at != 0u && sim.step == sim.cut_at) {
@@ -412,6 +417,58 @@ void test_host_flash_pf_a_second_cut_inside_recovery_loses_nothing(void) {
 
 /* Flash written by the old code reads back with the new: records laid out the old
  * way, one of them superseded by a deleted copy. */
+/* A copy over 64 KiB: 255 keys of 255 bytes is 66.8 KB live. The seal's length must
+ * survive a power cut right after the primary is erased, when the copy is the only
+ * place the data is. A 16-bit byte count truncates here and the copy is dropped. */
+static void big_value(uint8_t key, uint8_t gen, uint8_t *v) {
+  for (unsigned i = 0; i < 255u; i++)
+    v[i] = (uint8_t)(key * 7u + i * 3u + gen);
+}
+
+void test_host_flash_pf_a_copy_over_64k_survives_a_cut_after_the_erase(void) {
+  host_mmio_reset();
+  sim_boot();
+  uint8_t v[255];
+  for (unsigned k = 0; k < 255u; k++) {
+    big_value((uint8_t)k, 0, v);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK, (uint32_t)hal_flash_save((uint8_t)k, v, 255));
+  }
+  /* Replace keys until the next save compacts; keep a snapshot just before it. */
+  unsigned k = 0;
+  uint8_t gen = 1;
+  for (;; k++) {
+    if (k == 255u) { k = 0; gen++; }
+    snap_take();
+    uint32_t e0 = sim.erases;
+    big_value((uint8_t)k, gen, v);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)HAL_OK, (uint32_t)hal_flash_save((uint8_t)k, v, 255));
+    if (sim.erases != e0)
+      break;
+    TEST_ASSERT_TRUE(gen < 4u);
+  }
+  /* Dry run of that save to learn where its primary erase falls. */
+  snap_restore();
+  sim_boot();
+  big_value((uint8_t)k, gen, v);
+  (void)hal_flash_save((uint8_t)k, v, 255);
+  TEST_ASSERT_TRUE(sim.n_erase >= 2u);
+  uint32_t cut = sim.erase_step[1] + 1u; /* the first copy-back program */
+  snap_restore();
+  sim_arm(cut, CUT_NONE);
+  (void)hal_flash_save((uint8_t)k, v, 255);
+  sim_boot();
+  unsigned lost = 0;
+  for (unsigned q = 0; q < 255u; q++) {
+    uint8_t out[255], sz = 0;
+    uint8_t want[255];
+    big_value((uint8_t)q, (uint8_t)(q == k ? gen : (q < k ? gen : (uint8_t)(gen - 1u))), want);
+    if (hal_flash_read((uint8_t)q, out, &sz) != HAL_OK || sz != 255u ||
+        (memcmp(out, want, 255) != 0 && q != k))
+      lost++;
+  }
+  TEST_ASSERT_EQUAL_UINT32(0u, lost);
+}
+
 void test_host_flash_pf_flash_written_by_the_old_code_still_reads(void) {
   host_mmio_reset();
   sim_boot();
@@ -458,6 +515,7 @@ NAVTEST_CASE_DECL(test_host_flash_pf_saving_a_new_key_is_absent_or_present);
 NAVTEST_CASE_DECL(test_host_flash_pf_deleting_is_present_or_absent);
 NAVTEST_CASE_DECL(test_host_flash_pf_compaction_loses_nothing_at_any_cut);
 NAVTEST_CASE_DECL(test_host_flash_pf_a_second_cut_inside_recovery_loses_nothing);
+NAVTEST_CASE_DECL(test_host_flash_pf_a_copy_over_64k_survives_a_cut_after_the_erase);
 NAVTEST_CASE_DECL(test_host_flash_pf_flash_written_by_the_old_code_still_reads);
 NAVTEST_CASE_DECL(test_host_flash_pf_absent_and_corrupt_are_distinguishable);
 
@@ -468,6 +526,7 @@ static const navtest_case_t flash_pf_cases[] = {
     NAVTEST_CASE(test_host_flash_pf_deleting_is_present_or_absent),
     NAVTEST_CASE(test_host_flash_pf_compaction_loses_nothing_at_any_cut),
     NAVTEST_CASE(test_host_flash_pf_a_second_cut_inside_recovery_loses_nothing),
+    NAVTEST_CASE(test_host_flash_pf_a_copy_over_64k_survives_a_cut_after_the_erase),
     NAVTEST_CASE(test_host_flash_pf_flash_written_by_the_old_code_still_reads),
     NAVTEST_CASE(test_host_flash_pf_absent_and_corrupt_are_distinguishable),
 };

@@ -289,6 +289,48 @@ class Upload(unittest.TestCase):
             s.upload(image("app_navixsm_v7.img"), PUB)
         self.assertNotIn(b"E", dev.log)
 
+    def test_a_crc_nak_on_info_is_retried_and_succeeds(self):
+        s, dev = self.sess(stage=2, board=2)
+        orig, hit = dev.write, []
+
+        def noisy(data):
+            if not hit and data[2:3] == b"I":
+                hit.append(1)
+                data = data[:-1] + bytes([data[-1] ^ 0xFF])
+            orig(data)
+        dev.write = noisy
+        self.assertEqual(s.info().stage, 2)
+        self.assertEqual(hit, [1])
+
+    def test_a_crc_nak_on_status_in_the_resume_path_is_retried(self):
+        s, dev = self.sess(stage=2, board=2)
+        img = image("app_navixsm_v7.img")
+        dev.drop_write_reply = {512}
+        orig, hit = dev.write, []
+
+        def noisy(data):
+            if not hit and data[2:3] == b"S":
+                hit.append(1)
+                data = data[:-1] + bytes([data[-1] ^ 0xFF])
+            orig(data)
+        dev.write = noisy
+        s.upload(img, PUB)
+        self.assertEqual(bytes(dev.mem), img)
+        self.assertEqual(hit, [1])
+
+    def test_a_crc_nak_on_erase_is_not_retried(self):
+        s, dev = self.sess(stage=2, board=2)
+        orig = dev.write
+
+        def bad(data):
+            if data[2:3] == b"E":
+                data = data[:-1] + bytes([data[-1] ^ 0xFF])
+            orig(data)
+        dev.write = bad
+        with self.assertRaises(nb.DeviceRefused) as cm:
+            s.erase()
+        self.assertEqual(cm.exception.code, 0x01)
+
     def test_a_crc_nak_on_one_write_is_resent_and_the_upload_completes(self):
         s, dev = self.sess(stage=2, board=2)
         img = image("app_navixsm_v7.img")

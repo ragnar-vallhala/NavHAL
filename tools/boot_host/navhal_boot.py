@@ -304,14 +304,21 @@ class Session:
         Only idempotent commands should pass retries > 0 (the default is for I, S, V)."""
         tries = (self.retries if retries is None else retries) + 1
         last = None
-        for _ in range(tries):
+        for i in range(tries):
             self._timeout(timeout or self.T_FAST)
             self.t.write(frame(cmd, payload))
             if hasattr(self.t, "flush"):
                 self.t.flush()
             reply = read_reply(self.t)
-            if reply is not None and (reply.cmd == bytes(cmd) or
-                                      self._is_crc_nak(reply)):
+            if reply is not None and self._is_crc_nak(reply):
+                # Our frame arrived damaged. Send it again while tries remain;
+                # on the last one (or with retries=0, as W uses because it does
+                # its own resending) hand the NAK back.
+                if i + 1 < tries:
+                    last = reply
+                    continue
+                return reply
+            if reply is not None and reply.cmd == bytes(cmd):
                 return reply
             last = reply
         raise ProtocolError(f"no valid reply to {bytes(cmd)!r}"

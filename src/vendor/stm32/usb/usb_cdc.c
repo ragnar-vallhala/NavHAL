@@ -190,6 +190,10 @@ static void build_serial(void) {}
 #endif
 
 hal_status_t hal_usb_cdc_set_product(const char *name) {
+  /* Arguments first, state second, like every other entry point: a NULL or empty
+   * name is wrong whether or not init has run. */
+  if (name == NULL || name[0] == '\0')
+    return HAL_ERR_INVALID_ARG;
   if (usb_inited)
     return HAL_ERR_BUSY; /* the host may already have read the old string */
   /* Refused whole: a name that does not fit leaves the old one untouched. */

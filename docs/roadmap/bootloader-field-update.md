@@ -343,7 +343,13 @@ dropped link, a reset in the middle of the erase and of the write, and the same
 with the power cut when `--power-cycle-cmd` names something that can cut it), and
 prints the erase, per-chunk write, verify and reset-to-INFO times. Its flow is
 tested against the simulated loader; the results on the bench board are not in
-yet.
+yet. The Navix SM bench board has a bare ST-LINK/V2 dongle (no virtual COM port)
+and no USB-serial adapter on the loader UART, so `--no-uart` reads each row from
+SWD and USB instead (VTOR says the app is running, the USB product string says
+which loader is up, and the INFO block's image state says "below the floor") and
+runs the update rows over CDC only. The UART rows are **not run: they need a
+USB-serial adapter on the loader UART**, and the power-cut rows need a relay;
+both are hardware the bench does not have.
 
 ### 4.6 What a host does, in order
 

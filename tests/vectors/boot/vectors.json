@@ -1,0 +1,79 @@
+{
+ "comment": "Protocol and image vectors for NavHAL loader protocol 2. The signing key is a throwaway; its private half is not in the repo.",
+ "crc32_mpeg2": {
+  "check_input_ascii": "123456789",
+  "check_value": "0x0376e6e7"
+ },
+ "request_frames": {
+  "info": "4e484900007f9452ce",
+  "status": "4e485300003961acde",
+  "erase": "4e484500005b42f5c7",
+  "verify": "4e48560000a27f16d8",
+  "run": "4e48520000becd74df",
+  "write_off0_4bytes": "4e485708000000000001020304d8d81fa5"
+ },
+ "reply_frames": {
+  "info_ack": "4e484b0249280002010200000002080000060000fe0500030004000700000006000000c1178066b19d047f000100008e30fa30",
+  "status_writing": "4e484b00530c00020000000c0000005b9488ad9ed8fd31",
+  "write_ack_next_off_8": "4e484b0057040008000000cb469478",
+  "write_nak_order": "4e484e0a570000abed8799",
+  "verify_nak": "4e484e065600002395401d"
+ },
+ "info_example": {
+  "stage": 2,
+  "image_state": 1,
+  "board_id": 2,
+  "target_base": 134348800,
+  "target_size": 393216,
+  "target_max_body": 392704,
+  "loader_version": 262147,
+  "installed_version": 7,
+  "floor": 6,
+  "key_fp": "c1178066b19d047f",
+  "max_chunk": 256
+ },
+ "status_example": {
+  "state": 2,
+  "next_off": 12,
+  "crc_so_far": 2911409243
+ },
+ "v1_reply_example": "4b01",
+ "enter_sequence": "b007c0dea53c6996",
+ "public_key_file": "test_pubkey.bin",
+ "public_key_fingerprint": "c1178066b19d047f",
+ "images": [
+  {
+   "file": "stage2_navixsm_v3.img",
+   "partition": "stage2",
+   "board": "navixsm_f401re",
+   "board_id": 2,
+   "image_type": 1,
+   "version": 3,
+   "body_length": 1024,
+   "digest": "2af45dcd01d56a06536b0aab9f61ac278620202a95c3e14a92eec6dca622c294",
+   "signature": "f70ec98de41fdc9a416081ad0734a194921432006e860fb628fa0e9d6cc7b90d6f94f1dded41e8849f2d1550b30dcce2a3fb422ad109dde92653c8882c43f10a"
+  },
+  {
+   "file": "app_navixsm_v7.img",
+   "partition": "app",
+   "board": "navixsm_f401re",
+   "board_id": 2,
+   "image_type": 2,
+   "version": 7,
+   "body_length": 1500,
+   "digest": "b8402d36d835d088e62612ee25c22a5856bd7242c28831cf4e6b0484d63ce20e",
+   "signature": "19e62a62a75edb5de7ed48fdd19af4bd5cf190cac0028122b671d3dc2f003b680f8003ff17fe8949208917d900448baa1683f3afedbc61ff3d0aaa5315a9b40a"
+  },
+  {
+   "file": "app_nucleo_v7.img",
+   "partition": "app",
+   "board": "nucleo_f401re",
+   "board_id": 1,
+   "image_type": 2,
+   "version": 7,
+   "body_length": 1500,
+   "digest": "211f7f27402c12f5d4d44a6b1ff1b25aa736d7fde7076ca3a41d3fe5b92322f0",
+   "signature": "95a6e3ee2ca3cbd052adcc565e201265c8700fbed766f0d3830b47f07ea51be3bde7ee61881d01185d729ca83b72aa42d89fecbe857bcf7844cea6b013f57105"
+  }
+ ]
+}

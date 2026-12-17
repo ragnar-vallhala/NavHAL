@@ -402,7 +402,9 @@ tools. the Navigator Firmware page and uploader are built against section
 1. **`navhal_sign`** (exists): `--genkey`, `--partition stage2|app --board
    nucleo_f401re|navixsm_f401re --key --version N --in body.bin --out
    image.bin`.
-2. **`navhal_boot` host library + CLI** (new, Python first): `info`, `upload
+2. **`navhal_boot` host library + CLI** (`tools/boot_host/navhal_boot.py`, with
+   shared vectors in `tests/vectors/boot/` and a simulated-loader test suite in
+   `tests/boot_host/`): `info`, `upload
    <image>` (steps in 4.6, with resume), `verify`, `run`, and `enter` (send the
    sniffer sequence). Transport-agnostic: serial port path or a CDC device. This
    is the reference implementation of the protocol and doubles as the test

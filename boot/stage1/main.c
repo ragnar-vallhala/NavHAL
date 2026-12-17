@@ -162,6 +162,9 @@ static void recovery(const char *why) {
   /* Enumerated, not connected: DTR needs an application to open the port, and a
    * board on a charger never asserts it. Bounded, because nothing may be
    * attached at all -- expiry is an ordinary outcome and UART still works. */
+  /* Present as the loader, not the application, so a host can tell update mode
+   * from normal operation by the descriptor rather than by guessing a port. */
+  (void)hal_usb_cdc_set_product("NavHAL Loader 1");
   (void)hal_usb_cdc_init();
   (void)hal_usb_cdc_set_rx_callback(cdc_rx);
   uint32_t waited = 0u;

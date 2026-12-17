@@ -129,6 +129,23 @@ typedef void (*hal_usb_cdc_rx_callback_t)(const uint8_t *data, uint16_t len);
 hal_status_t hal_usb_cdc_init(void);
 
 /**
+ * @brief Set the iProduct string the device enumerates with.
+ *
+ * Call before ::hal_usb_cdc_init; after it the host may already have read the old
+ * string, so the call is refused with @c HAL_ERR_BUSY. At most 30 characters.
+ * The default is "NavHAL USB CDC". A bootloader stage uses this to present
+ * itself as the loader rather than as the application.
+ *
+ * On STM32F4 the iSerialNumber is derived from the part's 96-bit unique id
+ * ("NH-" and 24 hex digits), so each board has its own serial.
+ *
+ * @param name Product string, non-empty.
+ * @return @c HAL_OK, @c HAL_ERR_INVALID_ARG for NULL, empty or over-long,
+ *         @c HAL_ERR_BUSY once init has run.
+ */
+hal_status_t hal_usb_cdc_set_product(const char *name);
+
+/**
  * @brief Detach from the bus and power the transceiver down.
  * @return ::HAL_OK.
  */

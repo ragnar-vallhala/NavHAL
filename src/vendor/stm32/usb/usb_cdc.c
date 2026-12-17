@@ -152,14 +152,57 @@ static const uint8_t config_desc[67] = {
 };
 
 static const uint8_t string_langid[4] = {4, 0x03, 0x09, 0x04}; /* en-US */
+
+/* The product string is settable until init, so a loader can present itself as
+ * itself ("NavHAL Loader 2") and a host can tell update mode from the
+ * application without guessing by port name. The serial is the part's 96-bit
+ * unique id where the family has one, so two boards on one host get stable,
+ * distinct /dev/serial/by-id names; elsewhere it stays the fixed fallback.
+ * Both live in RAM because the string table is no longer all constant. */
+#define PRODUCT_MAX 30U /* a string descriptor holds 30 characters in EP0's buffer */
+static char product_str[PRODUCT_MAX + 1U] = "NavHAL USB CDC";
+static char serial_str[PRODUCT_MAX + 1U] = "NAVHAL-0001";
+static volatile uint8_t usb_inited;
+
 static const char *const string_table[] = {
-    "NAVRobotec",     /* iManufacturer */
-    "NavHAL USB CDC", /* iProduct */
-    /* Fixed serial: one board per host is the assumption. Two boards with the
-     * same serial still enumerate, they just get unstable /dev/serial/by-id
-     * names. ponytail: derive from the 96-bit UID at 0x1FFF7A10 if that bites. */
-    "NAVHAL-0001", /* iSerialNumber */
+    "NAVRobotec", /* iManufacturer */
+    product_str,  /* iProduct */
+    serial_str,   /* iSerialNumber */
 };
+
+#if defined(NAVHAL_CONFIG_FAMILY_STM32F4) && NAVHAL_CONFIG_FAMILY_STM32F4
+#define UID_BASE_ADDR 0x1FFF7A10UL /* RM0368 section 31.2: three words */
+static void build_serial(void) {
+  static const char hex[] = "0123456789ABCDEF";
+  const volatile uint32_t *uid = (const volatile uint32_t *)UID_BASE_ADDR;
+  char *p = serial_str;
+  *p++ = 'N';
+  *p++ = 'H';
+  *p++ = '-';
+  for (uint32_t w = 0; w < 3U; w++)
+    for (int sh = 28; sh >= 0; sh -= 4)
+      *p++ = hex[(uid[w] >> sh) & 0xFU];
+  *p = '\0'; /* 3 + 24 = 27 characters, inside the 30 the descriptor holds */
+}
+#else
+static void build_serial(void) {}
+#endif
+
+hal_status_t hal_usb_cdc_set_product(const char *name) {
+  if (name == NULL || name[0] == '\0')
+    return HAL_ERR_INVALID_ARG;
+  if (usb_inited)
+    return HAL_ERR_BUSY; /* the host may already have read the old string */
+  uint32_t n = 0;
+  while (name[n] != '\0' && n < PRODUCT_MAX) {
+    product_str[n] = name[n];
+    n++;
+  }
+  if (name[n] != '\0')
+    return HAL_ERR_INVALID_ARG; /* too long: refuse rather than truncate */
+  product_str[n] = '\0';
+  return HAL_OK;
+}
 
 /* -------------------------------------------------------------------------- *
  * Driver state
@@ -721,6 +764,8 @@ static hal_status_t flush_fifos(void) {
 hal_status_t hal_usb_cdc_init(void) {
   if (usb_clock_hz() != 48000000U)
     return HAL_ERR_NOT_INITIALIZED;
+  build_serial();
+  usb_inited = 1U;
 
   /* DM/DP pair and its alternate function, from the board. */
   const hal_gpio_pin_t pins[2] = {BOARD_USB_DM, BOARD_USB_DP};

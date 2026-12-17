@@ -174,6 +174,9 @@ static void update_mode(const char *why) {
   /* Stage-1 may already have enumerated on its way through recovery, in which
    * case init is a no-op and the wait ends immediately. Calling it regardless is
    * cheaper than asking. */
+  /* Present as the loader, not the application, so a host can tell update mode
+   * from normal operation by the descriptor rather than by guessing a port. */
+  (void)hal_usb_cdc_set_product("NavHAL Loader 2");
   (void)hal_usb_cdc_init();
   (void)hal_usb_cdc_set_rx_callback(cdc_rx);
   uint32_t waited = 0u;

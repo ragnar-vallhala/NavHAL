@@ -29,7 +29,7 @@
 #include "common/hal_boot.h"
 #include <stdint.h>
 
-#if NAVHAL_CONFIG_BOOT_SNIFFER
+#if NAVHAL_CONFIG_BOOT_BLOCK
 
 #include "common/hal_reset.h"
 #include <stddef.h>
@@ -41,6 +41,7 @@
  * linker problem. */
 volatile hal_boot_block_t _sboot __attribute__((section(".noinit"), used));
 
+#if NAVHAL_CONFIG_BOOT_SNIFFER
 /* Eight distinct bytes, so no proper prefix of the sequence is also a suffix
  * and the matcher's single-byte resync is correct. Chosen outside printable
  * ASCII so ordinary console traffic cannot start a partial match, and with no
@@ -48,8 +49,10 @@ volatile hal_boot_block_t _sboot __attribute__((section(".noinit"), used));
 const uint8_t hal_boot_seq[HAL_BOOT_SEQ_LEN] = {0xB0, 0x07, 0xC0, 0xDE,
                                                 0xA5, 0x3C, 0x69, 0x96};
 
-/* Both are written from interrupt context and read from thread context. */
 static volatile uint8_t s_pos;
+#endif /* NAVHAL_CONFIG_BOOT_SNIFFER */
+
+/* Written from interrupt context and read from thread context. */
 static volatile bool s_entry_disabled;
 static hal_boot_prepare_cb_t s_prepare;
 
@@ -126,6 +129,7 @@ hal_status_t hal_boot_mark_healthy(void) {
  * Watcher
  * -------------------------------------------------------------------------- */
 
+#if NAVHAL_CONFIG_BOOT_SNIFFER
 void hal_boot_match_reset(void) { s_pos = 0u; }
 
 void hal_boot_match_byte(uint8_t b) {
@@ -157,6 +161,7 @@ void hal_boot_feed(const uint8_t *data, uint16_t len) {
     hal_boot_match_byte(data[i]);
   }
 }
+#endif /* NAVHAL_CONFIG_BOOT_SNIFFER */
 
 /* -------------------------------------------------------------------------- *
  * Entry policy
@@ -194,4 +199,4 @@ hal_status_t hal_boot_request(void) {
   return hal_boot_request_target(HAL_BOOT_REQ_LOADER);
 }
 
-#endif /* NAVHAL_CONFIG_BOOT_SNIFFER */
+#endif /* NAVHAL_CONFIG_BOOT_BLOCK */

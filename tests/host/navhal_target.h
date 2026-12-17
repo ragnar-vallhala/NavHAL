@@ -54,6 +54,7 @@
 /* The boot watcher is pure logic and links against a stubbed hal_system_reset
  * (test_boot_sniffer.c), so both can be on here without touching hardware. */
 #define NAVHAL_CONFIG_DRV_RESET     1
+#define NAVHAL_CONFIG_BOOT_BLOCK    1
 #define NAVHAL_CONFIG_BOOT_SNIFFER  1
 #define NAVHAL_CONFIG_DRV_I2C_DMA   0
 #define NAVHAL_CONFIG_DRV_SDIO_DMA  0

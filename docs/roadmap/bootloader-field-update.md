@@ -129,12 +129,14 @@ host sends, with no signature. Anyone able to write to the console can:
 * **lower it** to 0: defeats anti-rollback, so an old, validly signed image with
   a known fault is accepted again.
 
-Fix: remove `F` from the wire protocol. The floor becomes an output of stage-2,
-not an input: after an app verifies and has booted healthily, stage-2 raises the
-floor to `max(floor, image.version)` (monotonic, and only ever to a version that
-carries a valid signature). The host never names a number. A deliberate "lower
-the floor" is a signed, separate operation and is out of scope until a need
-exists. This is a protocol change (section 4, version 2).
+Fix: remove `F` from the wire protocol. The floor is already an output of
+stage-2 rather than an input where it matters: at boot, once an app has verified
+and is not below the floor, stage-2 raises the floor to that app's version
+(`boot/stage2/main.c`, "the floor advances to what is about to run"). `F` was
+the only path that took a number from the host. With it gone the floor only ever
+rises, and only to a version that carries a valid signature. A deliberate "lower
+the floor" would be a signed, separate operation and is out of scope until a
+need exists.
 
 ### 2.2 The loader trusts the host's offsets
 
@@ -234,47 +236,61 @@ Same on UART (115200 8N1 on the board console) and USB CDC (the bytes are the
 stream; CDC packet boundaries mean nothing). `len` up to 260. The loader
 resynchronises on `'N' 'H'`, so a host that died mid-frame needs no reset.
 
-### 4.2 Commands, version 2
+### 4.2 Replies and commands, version 2
 
-| cmd | name | payload | reply code on ACK |
+A reply is a frame, so a noisy line cannot hand the host half of one:
+
+```
+'N' 'H' | status u8 | code u8 | cmd u8 | len u16le | data[len] | crc32 u32le
+crc32 = same function as 4.1, over status, code, cmd, len and data
+```
+
+`status` is `K` (ACK) or `N` (NAK); `code` is the error code on a NAK and, on the
+INFO ACK, the protocol number; `cmd` echoes the command being answered, so a stale
+reply read after a resync is recognisable; `data` is present only on an ACK.
+A version 1 loader answers with a bare two bytes `status code`; a v2 host tells
+the two apart because a v1 NAK code is never `'H'`, so the second byte decides
+(`tools/recover.py` does this).
+
+| cmd | name | request payload | ACK data |
 |---|---|---|---|
-| `I` | info | none | 12-byte info block, see 4.3 |
-| `S` | status | none | 12 bytes: `state u8, erased_sectors u8, rsvd u16, next_off u32, crc_so_far u32` |
-| `E` | erase | none | erases the target partition, sector by sector |
-| `W` | write | `off u32le` + up to 256 data bytes | `next_off u32` (the offset the loader now expects) |
-| `V` | verify | none | none (ACK = good) |
-| `R` | run | none | none; board resets |
-| `F` | set floor | removed in v2 | `NAK ERR_CMD` |
+| `I` | info | none | the 40-byte info block, 4.3 |
+| `S` | status | none | 12 bytes, below |
+| `E` | erase | none | none |
+| `W` | write | `off u32le` + 1..256 data bytes | `next_off u32le` |
+| `V` | verify | none | none |
+| `R` | run | none | none; the board then resets |
+| `F` | set floor | removed in v2 | `NAK` code `0x02` (unknown command) |
 
-Replies become `status code [data]` with a one-byte frame sequence echoed from
-the request, so the host can discard stale replies. Status `K`/`N` and the error
-codes `0x00`-`0x09` are unchanged; new codes: `0x0A` ERR_ORDER (write offset is
-not `next_off`), `0x0B` ERR_BOARD (image board id mismatch, section 1.1).
+`S` data: `state u8, zero u8[3], next_off u32le, crc_so_far u32le`, where state is
+`0` idle (this session has not erased), `1` erased and nothing written, `2`
+writing. `crc_so_far` is CRC-32/MPEG-2 over the bytes accepted since the erase,
+the same function as the frame CRC.
 
-### 4.3 `INFO`
+Error codes `0x00`-`0x09` are unchanged; new: `0x0A` ERR_ORDER (write offset is
+not `next_off`). `0x0B` ERR_BOARD arrives with header v2.
+
+### 4.3 `INFO` data, 40 bytes, little-endian
 
 ```
-proto      u8     2
-stage      u8     1 or 2          which loader answered
-board_id   u16le  from hal_bootmap.h
-target_base  u32le   partition this loader will write
-target_size  u32le   partition size
-max_chunk    u16le   largest W data bytes it accepts (256)
-loader_ver   u32le   version of this stage's own image (stage-2) or build id (stage-1)
-target_max_body u32le  largest body this partition takes (header already off)
-installed_state u8     0 empty/invalid, 1 valid and >= floor, 2 valid but below floor
-installed_ver u32le    version in the partition's header (0 when state is 0)
-floor        u32le     current rollback floor
-key_fp       u8[8]     first 8 bytes of SHA-256 of the embedded public key
+ 0  u8    stage            1 or 2: which loader answered
+ 1  u8    image state      0 empty or invalid, 1 valid, 2 valid but below the floor
+ 2  u16   board id         0 = not enforced (header v2 will set it)
+ 4  u32   target base      partition this loader writes
+ 8  u32   target size
+12  u32   target max body  largest body, header already off
+16  u32   loader version   NAVHAL_VERSION of this loader image
+20  u32   installed version  header version; 0 when the image state is 0
+24  u32   rollback floor   0 from stage-1, which enforces none
+28  u8[8] key fingerprint  first 8 bytes of SHA-256 of the embedded public key
+36  u16   max chunk        256
+38  u16   reserved         0
 ```
-`key_fp` lets a host refuse an image signed for a different key before sending
-384 KiB. `INFO` and `S` always answer, including with an invalid image in the
-target partition (`installed_state = 0`); `E`, `W`, `V`, `R` are always
+
+The protocol number rides in the reply's `code` byte (2), so a host reads it
+before it has parsed anything else. `INFO` and `S` always answer, including with
+an invalid image in the target partition; `E`, `W`, `V` and `R` are always
 allowed in a loader, with `R` refusing only a partition that does not verify.
-
-(Field order to be fixed in the implementation PR; the host reads it by offset.)
-`proto` is read first and alone, so a v1 loader still answers a v2 host's probe
-and the host can downgrade.
 
 ### 4.4 Chunking, ordering, resume
 
@@ -403,7 +419,7 @@ step 1).
 
 1. **Navix SM build of the chain:** `stage1.ld`, `stage2.ld`, a `boot_` defconfig,
    board console/CDC wiring; chain boots on the bench board at RDP0. (PR 1.)
-2. **Protocol v2** (INFO, S, sequential W, no F, sequence byte) plus the floor
+2. **Protocol v2** (INFO, S, sequential W, no F, framed replies) plus the floor
    moved into stage-2's boot path (2.1), with host tests for the framing,
    resume and the floor. (PR 2.)
 3. **Header v2** (image type + board id), signer, verifier, roundtrip. Ships

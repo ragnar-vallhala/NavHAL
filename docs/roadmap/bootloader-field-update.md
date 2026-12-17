@@ -373,10 +373,16 @@ order. This is the existing flow, made one command:
 The probe is addressed by USB location, not serial (existing lesson). A
 debugger must not be attached to an RDP1 unit: it halts the core.
 
-New work: `tools/provision.py` that does steps 1-7 against one board from three
-inputs (stage-1 ELF/bin, signed stage-2, signed app) and refuses a production
-public key on a bench unit or the other way round (section 1.2), plus a Navix SM
-boot defconfig and `stage1.ld`/`stage2.ld` (sections 6, 8).
+`tools/provision.py` does steps 1-6 against one board from three inputs
+(stage-1 raw, signed stage-2, signed app) and `provision.py check --port` does
+step 7 after the power cycle that only a person can do. It takes the **public**
+key only; signing happens elsewhere. Before it touches the board it checks that
+the key is in the stage-1 binary and in the stage-2 body exactly once, that both
+images verify against it, carry the right image type and are for `--board`, and
+that `--domain dev|prod` fits `--unit bench|production` (a development key on a
+production unit, or a production key on a bench unit, is refused). Nothing runs
+without `--commit`, and RDP1 is always the last step. Boot defconfig and linker
+scripts for the Navix SM are in (sections 6, 8).
 
 ## 6. Recovery when an image is bad
 

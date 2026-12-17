@@ -396,6 +396,21 @@ class Session:
             chunk = image[off:off + CHUNK]
             try:
                 off = self.write(off, chunk)
+            except DeviceRefused as e:
+                # A hard refusal (flash error, bad state) is the device's answer,
+                # not a lost reply: stop and say why. Only "wrong offset" means
+                # our idea of the position is stale, and STATUS fixes that.
+                if e.code != 0x0A:
+                    raise
+                faults += 1
+                if faults > 8:
+                    return False
+                st = self.status()
+                if st.state != ST_WRITING or \
+                        st.crc_so_far != crc32_mpeg2(image[:st.next_off]):
+                    return False
+                off = st.next_off
+                continue
             except (ProtocolError, OSError):
                 faults += 1
                 if faults > 8:

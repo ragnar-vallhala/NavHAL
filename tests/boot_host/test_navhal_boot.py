@@ -289,6 +289,21 @@ class Upload(unittest.TestCase):
             s.upload(image("app_navixsm_v7.img"), PUB)
         self.assertNotIn(b"E", dev.log)
 
+    def test_a_hard_write_refusal_aborts_with_its_code(self):
+        s, dev = self.sess(stage=2, board=2)
+        orig = dev._handle
+
+        def flash_error(cmd, p):
+            if cmd == b"W" and struct.unpack_from("<I", p)[0] == 256:
+                return dev._reply(nb.NAK, 0x05, b"W")
+            orig(cmd, p)
+        dev._handle = flash_error
+        with self.assertRaises(nb.DeviceRefused) as cm:
+            s.upload(image("app_navixsm_v7.img"), PUB)
+        self.assertEqual(cm.exception.code, 0x05)
+        self.assertEqual(dev.log.count(b"E"), 1)
+        self.assertNotIn(b"V", dev.log)
+
     def test_a_device_verify_failure_is_reported(self):
         s, dev = self.sess(stage=2, board=2)
         dev.fail_verify = True

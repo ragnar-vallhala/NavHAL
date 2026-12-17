@@ -54,10 +54,37 @@ static void diag_sector(const char *name, uint32_t a, uint32_t size) {
   navtest_write("]\r\n");
 }
 
+static void diag_regs(const char *tag) {
+  navtest_write("[kvdiag regs ");
+  navtest_write(tag);
+  navtest_write(" SR=0x");
+  diag_hex(*(volatile uint32_t *)0x40023C0Cu);
+  navtest_write(" CR=0x");
+  diag_hex(*(volatile uint32_t *)0x40023C10u);
+  navtest_write(" OPTCR=0x");
+  diag_hex(*(volatile uint32_t *)0x40023C14u);
+  navtest_write(" OPTCR1=0x");
+  diag_hex(*(volatile uint32_t *)0x40023C18u);
+  navtest_write(" ACR=0x");
+  diag_hex(*(volatile uint32_t *)0x40023C00u);
+  navtest_write("]\r\n");
+}
+
 void test_flash_storage_integration(void) {
+  diag_regs("entry");
   diag_sector("p", (uint32_t)FLASH_PRIMARY_STORAGE_START,
               (uint32_t)(FLASH_PRIMARY_STORAGE_END - FLASH_PRIMARY_STORAGE_START));
   diag_sector("s", (uint32_t)FLASH_SECONDARY_STORAGE_START,
+              (uint32_t)(FLASH_SECONDARY_STORAGE_END - FLASH_SECONDARY_STORAGE_START));
+  /* A plain erase of both sectors, then what the controller says. */
+  hal_status_t es = hal_flash_erase();
+  navtest_write("[kvdiag erase status=0x");
+  diag_hex((uint32_t)es);
+  navtest_write("]\r\n");
+  diag_regs("after-erase");
+  diag_sector("p-after-erase", (uint32_t)FLASH_PRIMARY_STORAGE_START,
+              (uint32_t)(FLASH_PRIMARY_STORAGE_END - FLASH_PRIMARY_STORAGE_START));
+  diag_sector("s-after-erase", (uint32_t)FLASH_SECONDARY_STORAGE_START,
               (uint32_t)(FLASH_SECONDARY_STORAGE_END - FLASH_SECONDARY_STORAGE_START));
   uint8_t data_in[] = {0xAA, 0xBB, 0xCC, 0xDD};
   uint8_t data_out[4] = {0};

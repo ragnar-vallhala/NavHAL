@@ -336,7 +336,14 @@ The invariant: **stage-1 is never modified after provisioning, and everything
 above it is replaceable while the board is held in a loader that is itself
 verified-or-WRP.** This was exercised on the Nucleo for the stage-2 and app
 cases; the "power cut mid-erase and mid-program" rows are in the RDP1 matrix and
-must be re-run on the Navix SM bench board before this is called done.
+must be re-run on the Navix SM bench board before this is called done. The rows
+now exist as code: `tools/boot_matrix.py --board navixsm_f401re --cdc` runs the
+refusal rows and then the update rows (upload over UART and CDC, resume after a
+dropped link, a reset in the middle of the erase and of the write, and the same
+with the power cut when `--power-cycle-cmd` names something that can cut it), and
+prints the erase, per-chunk write, verify and reset-to-INFO times. Its flow is
+tested against the simulated loader; the results on the bench board are not in
+yet.
 
 ### 4.6 What a host does, in order
 
